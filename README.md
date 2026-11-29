@@ -257,7 +257,7 @@ first `start` with this recipe, kill the old process groups (`kill -s TERM -- -<
   oldest cards leave and a last line says "+N more · X failed".
 - **Runners column.** Every runner the forges report, plus any seen in job data, and a line for this
   device's gitlab-runner when `runner_metrics` is set.
-- **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes) and memory, plus a 24 h
+- **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes on a phone, the whole system on a Linux host) and memory, plus a 24 h
   battery and temperature chart. A new failure on main or staging vibrates the phone once.
 
 | Waiting, stalled queue | On hold (manual) |

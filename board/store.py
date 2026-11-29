@@ -1,4 +1,5 @@
-"""Persistent board state: failures already alarmed and 24 h of device samples.
+"""Persistent board state: failures already alarmed and 24 h of device samples
+(temperature, battery, CPU and memory).
 
 Survives process restarts. Missing or corrupt file = start clean.
 """
@@ -50,8 +51,14 @@ class Store:
         os.replace(tmp, self.path)
         self.initialized = True
 
-    def add_device_sample(self, t, temp, battery):
+    def add_device_sample(self, t, temp, battery, cpu=None, mem=None):
+        """Keeps one sample per SAMPLE_EVERY seconds for WINDOW seconds. True when this one was kept.
+
+        cpu is the average % of all cores since the previous kept sample; mem is % used at time t.
+        Samples written before cpu and mem existed have no such keys.
+        """
         if self.device and t - self.device[-1]["t"] < SAMPLE_EVERY:
-            return
-        self.device.append({"t": int(t), "temp": temp, "battery": battery})
+            return False
+        self.device.append({"t": int(t), "temp": temp, "battery": battery, "cpu": cpu, "mem": mem})
         self.device = [d for d in self.device if d["t"] >= t - WINDOW]
+        return True

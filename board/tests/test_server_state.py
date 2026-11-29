@@ -19,7 +19,7 @@ def raw(state="failed", ref="main"):
                        "stages": [{"name": "ci", "jobs": [{"name": "unit", "state": state, "runner": "build-box"}]}],
                        "runs": [{"state": state, "secs": 40}] + [{"state": "ok", "secs": 30}] * 5}],
         "reported_runners": [{"name": "build-box", "forge": "github", "online": True, "busy": False}],
-        "device": {"temp": 33.0, "battery": 80},
+        "device": {"temp": 33.0, "battery": 80, "cpu_pct": 70, "cpu_avg": 20, "mem_used_pct": 61},
         "runner": {"configured": True, "up": True, "running": 0, "name": "phone-runner"},
     }
 
@@ -45,6 +45,11 @@ class BuildState(unittest.TestCase):
         self.assertIn("trend", st["pipelines"][0])
         self.assertNotIn("runs", st["pipelines"][0])
         self.assertEqual(st["pipelines"][0]["trend"]["median_secs"], 30)
+
+    def test_history_keeps_window_cpu_and_memory(self):
+        st = server.build_state(raw("ok"), self.store, NOW, self.vib)
+        self.assertEqual(st["device_history"][-1], {"t": int(NOW), "temp": 33.0, "battery": 80, "cpu": 20, "mem": 61})
+        self.assertNotIn("cpu_avg", st["device"])  # internal: the board shows the live value
 
     def test_vibrates_once_per_new_failure(self):
         self.store.initialized = True

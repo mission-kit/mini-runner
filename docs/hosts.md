@@ -48,5 +48,5 @@ python3 board/server.py        # http://127.0.0.1:8378/
 
 - It listens on `127.0.0.1` only. To look at a board that runs on a VPS, tunnel:
   `ssh -L 8378:127.0.0.1:8378 USER@HOST`.
-- Battery and temperature come from Termux and stay blank on other hosts. CPU and memory are shown.
+- Battery and temperature come from Termux and stay blank on other hosts. CPU (the whole system, read from `/proc/stat`) and memory are shown.
 - One board can sit on the phone as the wall display while the heavier runners live on a VPS.

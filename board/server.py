@@ -5,7 +5,8 @@ Runs in Termux on the phone, listens on 127.0.0.1 only and merges into one JSON:
 - recent pipelines and jobs from the configured GitLab instances;
 - recent runs from the configured GitHub repositories;
 - local gitlab-runner status (Prometheus metrics, optional);
-- device health (battery and temperature via termux-api, CPU and memory via /proc).
+- device health (battery and temperature via termux-api, CPU and memory via /proc), with a 24 h
+  history of all four.
 
 Config (outside git, chmod 600): ~/.config/mini-runner/config.json, see config.example.json and
 docs/config.md. Without a config file it serves sample data, flagged as such on the board.
@@ -309,27 +310,75 @@ def poll_runner(url):
     return {"up": True, "running": int(running)}
 
 
-_cpu_prev = {"t": None, "ticks": 0}
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+CORES = os.cpu_count() or 1
 
 
-def own_cpu_pct():
-    """CPU of this user's processes (Termux + proot + jobs), as % of all cores.
+def read_cpu(proc=Path("/proc")):
+    """Cumulative CPU counters, one of:
 
-    Android blocks /proc/loadavg and system-wide CPU; our own processes are readable.
+    ("system", busy, total) jiffies from /proc/stat, on a Linux computer or VPS;
+    ("own", ticks, None) summed over this user's processes (Termux + proot + jobs), on Android,
+    which blocks /proc/stat and /proc/loadavg. Each process counts its own time plus the time of
+    children it already reaped, so a CI job that started and ended between two readings still counts.
     """
+    try:
+        f = (proc / "stat").read_text().splitlines()[0].split()
+        if f[0] == "cpu":
+            v = [int(x) for x in f[1:9]]  # user nice system idle iowait irq softirq steal (guest is inside user)
+            total = sum(v)
+            return ("system", total - v[3] - v[4], total)
+    except (OSError, ValueError, IndexError):
+        pass
     ticks = 0
-    for st in Path("/proc").glob("[0-9]*/stat"):
+    for st in proc.glob("[0-9]*/stat"):
         try:
             f = st.read_text().rsplit(")", 1)[1].split()
-            ticks += int(f[11]) + int(f[12])  # utime + stime
-        except Exception:
+            ticks += int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])  # utime stime cutime cstime
+        except (OSError, ValueError, IndexError):
             continue
-    now, prev = time.time(), dict(_cpu_prev)
-    _cpu_prev.update(t=now, ticks=ticks)
-    if prev["t"] is None or ticks < prev["ticks"]:
+    return ("own", ticks, None)
+
+
+def cpu_pct(prev, cur):
+    """% of all cores between two (time, read_cpu()) readings; None when they can't be compared."""
+    if not prev or prev[1][0] != cur[1][0]:
         return None
-    hz = os.sysconf("SC_CLK_TCK")
-    return round(100 * (ticks - prev["ticks"]) / hz / (now - prev["t"]) / (os.cpu_count() or 1))
+    (t0, (kind, b0, n0)), (t1, (_, b1, n1)) = prev, cur
+    if b1 < b0:  # a process with its counted time exited
+        return None
+    if kind == "system":
+        if n1 <= n0:
+            return None
+        pct = 100 * (b1 - b0) / (n1 - n0)
+    else:
+        if t1 <= t0:
+            return None
+        pct = 100 * (b1 - b0) / CLK_TCK / (t1 - t0) / CORES
+    return round(min(100, max(0, pct)))
+
+
+class CpuMeter:
+    """Two views of the same counters: live (since the last poll, shown on the board) and the window
+    average since the last sample the store kept (drawn on the 24 h chart)."""
+
+    def __init__(self, read=read_cpu, clock=time.time):
+        self.read, self.clock = read, clock
+        self.last = self.window = None
+
+    def sample(self):
+        cur = (self.clock(), self.read())
+        live, avg = cpu_pct(self.last, cur), cpu_pct(self.window, cur)
+        self.last = cur
+        if self.window is None:
+            self.window = cur
+        return live, avg
+
+    def close_window(self):
+        self.window = self.last
+
+
+CPU = CpuMeter()
 
 
 def poll_device():
@@ -340,7 +389,7 @@ def poll_device():
                  charging=b.get("status"), temp=b.get("temperature"))
     except Exception as e:
         d["battery_error"] = str(e)[:80]
-    d["cpu_pct"] = own_cpu_pct()
+    d["cpu_pct"], d["cpu_avg"] = CPU.sample()
     try:
         mem = dict(l.split(":", 1) for l in Path("/proc/meminfo").read_text().splitlines() if ":" in l)
         tot = int(mem["MemTotal"].split()[0]); av = int(mem["MemAvailable"].split()[0])
@@ -455,9 +504,11 @@ def build_state(raw, store, now, vibrate):
         store.seen_failures.update(f["key"] for f in fresh)
     red = logic.new_failures(pipelines, set(), ALARM_BRANCHES, now, ALARM_MAX_AGE)
 
-    device = raw.get("device") or {}
-    if device:
-        store.add_device_sample(now, device.get("temp"), device.get("battery"))
+    device = dict(raw.get("device") or {})
+    cpu_avg = device.pop("cpu_avg", None)  # internal: the chart gets it through device_history
+    if device and store.add_device_sample(now, device.get("temp"), device.get("battery"),
+                                          cpu=cpu_avg, mem=device.get("mem_used_pct")):
+        CPU.close_window()
     return {
         "ok": True, "demo": bool(raw.get("demo")), "updated": int(now), "errors": list(raw.get("errors", [])),
         "pipelines": pipelines, "runner": raw.get("runner", {}), "device": device,

@@ -50,6 +50,25 @@ class StoreTest(unittest.TestCase):
         s.add_device_sample(90000, 31.0, 79)
         self.assertEqual([x["t"] for x in s.device], [90000])
 
+    def test_cpu_and_memory_kept_and_reloaded(self):
+        s = Store(self.path)
+        s.load()
+        self.assertTrue(s.add_device_sample(0, 30.0, 80, cpu=12, mem=55))
+        self.assertFalse(s.add_device_sample(100, 30.0, 80, cpu=90, mem=60))
+        s.save()
+        s2 = Store(self.path)
+        s2.load()
+        self.assertEqual(s2.device, [{"t": 0, "temp": 30.0, "battery": 80, "cpu": 12, "mem": 55}])
+
+    def test_old_state_without_cpu_and_memory_loads(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"seen_failures": [], "device": [{"t": 0, "temp": 30.0, "battery": 80}]}))
+        s = Store(self.path)
+        s.load()
+        self.assertEqual(s.device, [{"t": 0, "temp": 30.0, "battery": 80}])
+        s.add_device_sample(400, 31.0, 79, cpu=5, mem=40)
+        self.assertEqual(s.device[-1], {"t": 400, "temp": 31.0, "battery": 79, "cpu": 5, "mem": 40})
+
     def test_seen_capped(self):
         s = Store(self.path)
         s.load()
