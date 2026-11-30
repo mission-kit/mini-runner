@@ -223,6 +223,14 @@ class BoardCtl(CtlBase):
         self.make_lock(f"{dead.pid} 1")
         self.test_concurrent_starts_run_one_copy()
 
+    def test_concurrent_starts_with_a_mkdir_that_cannot_lose_run_one_copy(self):
+        # uutils mkdir (Ubuntu 26.04) reports success to a call whose directory a concurrent call created a
+        # moment before; this one always does: the pid file, created with noclobber, has to decide alone
+        mkdir = self.tmp / "bin" / "mkdir"
+        mkdir.write_text(f'#!/bin/sh\n{shutil.which("mkdir")} "$@" 2>/dev/null\nexit 0\n')
+        mkdir.chmod(0o755)
+        self.test_concurrent_starts_run_one_copy()
+
     def test_start_during_an_exec_runs_one_copy(self):
         # the second start comes while the first copy's command line reads empty: still running, not stale
         nohup = self.tmp / "bin" / "nohup"

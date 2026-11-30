@@ -45,22 +45,28 @@ alive() {
 }
 
 # --- lock: the same text in scripts/gh-runners-ctl.sh, scripts/runner-ctl.sh and board/board-ctl.sh ---
-# Serialises start/stop/restart (Termux:Boot and an SSH session at the same moment). mkdir is atomic, so
-# whoever creates $LOCK holds it. The holder then writes "<pid> <start>" to $LOCK/pid, <start> being field
-# 22 of /proc/<pid>/stat (when that process started, in clock ticks since boot). The lock is stale only
-# when that process is gone: the pid is dead, or now belongs to a process with another start time (pids
-# are reused, after a reboot above all, and the lock directory survives one). A restart holds it for as
-# long as it takes.
+# Serialises start/stop/restart (Termux:Boot and an SSH session at the same moment). The lock is the
+# directory $LOCK with the file $LOCK/pid in it, "<pid> <start>" of the holder, <start> being field 22 of
+# /proc/<pid>/stat (when that process started, in clock ticks since boot). A call holds the lock when it
+# creates $LOCK and then creates $LOCK/pid itself under noclobber (set -C: the shell opens the file with
+# O_EXCL, so of several calls exactly one creates it). The exit status of mkdir alone does not decide:
+# uutils mkdir, the default mkdir on Ubuntu 26.04, also reports success to a call whose directory another
+# call created a moment before. A call that loses leaves the directory alone: it is the winner's.
+# The lock is stale only when its holder is gone: the pid is dead, or now belongs to a process with another
+# start time (pids are reused, after a reboot above all, and the lock directory survives one). A restart
+# holds it for as long as it takes.
 # With no readable pid (the holder died between mkdir and writing it, or an older version of these
 # scripts, which wrote none, holds it), the lock is stale once find -mmin +LOCK_ORPHAN_MIN matches it
 # (GNU find counts whole minutes: from 11 minutes old; the old one-minute rule fired at 2). Those
 # older versions held it for a whole restart: up to 30 s per runner to stop it, plus a check-repo.sh call
 # per runner, which has no timeout of its own. Ten minutes covers a restart of several runners over a
 # slow link; eleven is the longest such a leftover can block the scripts.
-# A stale lock is removed only under a second lock, $LOCK.reclaim, after checking again inside it: two
-# callers that both saw it stale would otherwise both remove it, the second one removing the lock the
-# first had just taken. $LOCK.reclaim is held for milliseconds; one that find -mmin +1 matches was left by
-# a call killed while reclaiming, and is removed.
+# A stale lock is removed only under a second lock, $LOCK.reclaim, taken the same way, after checking again
+# inside it: two callers that both saw it stale would otherwise both remove it, the second one removing the
+# lock the first had just taken. $LOCK.reclaim is held for milliseconds; one that find -mmin +1 matches was
+# left by a call killed while reclaiming (empty when an older version left it), and is removed.
+# Both are released file first, then directory, never recursively: a call that created its pid file in a
+# directory being released keeps it, and the rmdir fails.
 # Residual risks: two callers removing such a leftover $LOCK.reclaim in the same instant can both
 # reclaim. After a reboot, a process that gets the old holder's pid and started in the same clock tick
 # since boot passes for the holder; calls then fail with "another call holds" until $LOCK is removed.
@@ -87,32 +93,41 @@ lock_stale() {
   [ -n "$lock_start" ] && [ "$(proc_start "$lock_pid")" != "$lock_start" ]
 }
 
+# take directory $1: create it, then $1/pid under noclobber; true only for the call that created $1/pid
+lock_make() {
+  mkdir "$1" 2>/dev/null && (set -C; echo "$LOCK_ME" >"$1/pid") 2>/dev/null
+}
+
+# release directory $1: its pid file, then the directory itself, and only if it is still empty
+lock_free() {
+  rm -f "$1/pid" && rmdir "$1" 2>/dev/null
+}
+
 take_lock() {
+  LOCK_ME="$$ $(proc_start $$)"
   i=0
-  until mkdir "$LOCK" 2>/dev/null; do
+  until lock_make "$LOCK"; do
     if lock_stale; then
-      if mkdir "$LOCK.reclaim" 2>/dev/null; then
+      if lock_make "$LOCK.reclaim"; then
         # nobody else removes $LOCK while $LOCK.reclaim is ours, so this second look is final
         if lock_stale; then rm -rf "$LOCK"; fi
-        rmdir "$LOCK.reclaim"
+        lock_free "$LOCK.reclaim"
         [ -d "$LOCK" ] || continue
       elif [ -n "$(find "$LOCK.reclaim" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-        rmdir "$LOCK.reclaim" 2>/dev/null && continue
+        lock_free "$LOCK.reclaim" && continue
       fi
     fi
     i=$((i + 1))
     if [ "$i" -ge 30 ]; then echo "$CTL: another call holds $LOCK" >&2; exit 1; fi
     sleep 1
   done
-  LOCK_ME="$$ $(proc_start $$)"
-  echo "$LOCK_ME" >"$LOCK/pid"
   trap drop_lock EXIT
   trap 'exit 1' INT TERM HUP
 }
 
 # release $LOCK, only while it is still ours
 drop_lock() {
-  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$LOCK_ME" ] && rm -f "$LOCK/pid" && rmdir "$LOCK" 2>/dev/null
+  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$LOCK_ME" ] && lock_free "$LOCK"
 }
 # --- end lock ---
 
