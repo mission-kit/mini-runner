@@ -168,6 +168,8 @@ class RunnerMetrics(NoMetrics):
         ])
 
 
+
+class DeviceChart(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_chart_line_breaks_on_missing_values_and_gaps(self):
         # a null or absent value (macOS cpu, samples older than cpu/mem) and a gap of over 15 min break the line

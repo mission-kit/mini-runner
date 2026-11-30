@@ -137,7 +137,9 @@ body { display: grid; grid-template-columns: 1fr 30vw; grid-template-rows: auto 
 .chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 /* scale marks: 0-100 % (battery, CPU, memory) on the left edge, temperature on the right; the scales share
    the three lines */
-.chart .tick { position: absolute; font-size: 1.7vh; line-height: 1; color: var(--dim); opacity: .8; padding: .3vh .4vw; pointer-events: none; }
+/* a halo in the surface colour keeps them readable where a line or a band passes under them (14vh minimum) */
+.chart .tick { position: absolute; font-size: 1.7vh; line-height: 1; color: var(--dim); padding: .3vh .4vw; pointer-events: none;
+  text-shadow: 0 0 .3vh var(--board-deep), 0 0 .3vh var(--board-deep), 0 0 .3vh var(--board-deep), 0 0 .6vh var(--board-deep); }
 .chart .tick.l { left: 0; } .chart .tick.r { right: 0; }
 .chart .tick.y0 { top: 0; } .chart .tick.y1 { top: 50%; transform: translateY(-100%); } .chart .tick.y2 { bottom: 0; }
 /* the jobs this device ran, behind the series: neutral bands; a failed job adds a red tick along the top,
