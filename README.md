@@ -253,8 +253,10 @@ first `start` with this recipe, kill the old process groups (`kill -s TERM -- -<
   `queued`), aged from when they became ready. Jobs behind an earlier stage, a `needs` or a lock show as
   "pending" but don't count.
 - **Stalled-queue alert, pinned failures.** Jobs ready for over 3 min while every online runner is idle turn
-  the stats line red. A red main or staging from the last 36 h stays pinned; when the board overflows, the
-  oldest cards leave and a last line says "+N more · X failed".
+  the stats line red. Each repository shows its newest run plus the newest of main and staging (on GitHub,
+  one per workflow), so a newer run on another branch or from another workflow never hides a red main. A
+  red main or staging from the last 36 h stays pinned; when the board overflows, the oldest cards leave and
+  a last line says "+N more · X failed".
 - **Runners column.** Every runner the forges report, plus any seen in job data, and a line for this
   device's gitlab-runner when `runner_metrics` is set.
 - **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes on a phone, the whole system on a Linux host) and memory, plus a 24 h

@@ -91,18 +91,19 @@ def new_failures(pipelines, seen, branches=("main", "staging"), now=None, max_ag
     return out
 
 
-def pick_heads(pls, branches=("main", "staging")):
+def pick_heads(pls, branches=("main", "staging"), key=lambda p: p.get("ref")):
     """pls newest first: the newest run of any branch plus the newest of each protected branch,
-    so a feature push never hides a red staging. Deduplicated by id, newest first."""
-    out, seen_ids, seen_refs = [], set(), set()
+    so a feature push never hides a red staging. Deduplicated by id, newest first. `key` splits a
+    protected branch further: GitHub passes (ref, workflow) so each workflow keeps its own head."""
+    out, seen_ids, seen_keys = [], set(), set()
     for i, p in enumerate(pls):
         if p.get("id") in seen_ids:
             continue
-        ref = p.get("ref")
-        if i == 0 or (ref in branches and ref not in seen_refs):
+        k = key(p)
+        if i == 0 or (p.get("ref") in branches and k not in seen_keys):
             out.append(p)
             seen_ids.add(p.get("id"))
-            seen_refs.add(ref)
+            seen_keys.add(k)
     return out
 
 

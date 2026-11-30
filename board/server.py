@@ -354,32 +354,78 @@ def poll_github(gh):
     out = {"pipelines": [], "runners": [], "errors": []}
     for repo in gh.get("repos", []):
         try:  # one broken repo is an error line, the others still show
-            runners, pipeline = poll_github_repo(repo, h)
+            runners, pipelines = poll_github_repo(repo, h)
         except Exception as e:
             out["errors"].append(f"github: {repo}: {e}"[:160])
             continue
         out["runners"] += runners
-        if pipeline:
-            out["pipelines"].append(pipeline)
+        out["pipelines"] += pipelines
     return out
 
 
-def poll_github_repo(repo, h):
+def gh_state(x):
+    s = x["conclusion"] if x["status"] == "completed" else x["status"]
+    return GH_STATE.get(s, s)
+
+
+def gh_ref(run, repo):
+    """The run's `head_branch` as the board's `ref`. A pull request from a fork carries the fork's branch
+    name (a fork's `main` is head_branch "main"), so it reads owner:branch and never counts as this repo's
+    main. A run without head_repository (deleted fork) is not trusted as this repo's branch either."""
+    branch = run.get("head_branch")
+    if "head_repository" not in run:
+        return branch
+    head = (run.get("head_repository") or {}).get("full_name") or ""
+    own = (run.get("repository") or {}).get("full_name") or repo
+    if head.lower() == own.lower():
+        return branch
+    return f"{head.split('/')[0] or 'fork'}:{branch}"
+
+
+def gh_head_key(run):
+    """A protected branch keeps one head per workflow (#2): a green docs or CodeQL run must not hide a red
+    CI on the same branch. workflow_id is required in the run object and stays put when the workflow's
+    `name:` changes; `name` may be null and two workflow files may share one."""
+    return run.get("ref"), run.get("workflow_id")
+
+
+def poll_github_repo(repo, h, now=None, branches=ALARM_BRANCHES):
+    """Newest run of any branch plus the newest run of each workflow on each protected branch, like
+    poll_gitlab_project. A protected branch absent from the page is queried with ?branch= while the repo is
+    active. Requests per poll: runners, runs, jobs of the newest run, plus one per missing protected branch
+    and one per other live head."""
     api = f"https://api.github.com/repos/{repo}"
     runners = [{"name": r["name"], "forge": "github", "online": r.get("status") == "online", "busy": r.get("busy")}
                for r in try_json(f"{api}/actions/runners?per_page=100", h, {}).get("runners", [])]
-    runs = get_json(f"{api}/actions/runs?per_page={logic.DOTS}", h).get("workflow_runs", [])
+    runs = [{**x, "ref": gh_ref(x, repo)}
+            for x in get_json(f"{api}/actions/runs?per_page={logic.DOTS}", h).get("workflow_runs", [])]
     if not runs:
-        return runners, None
-    r = runs[0]
-    jobs = get_json(r["jobs_url"] + "?per_page=50", h).get("jobs", [])
-    st = r["conclusion"] if r["status"] == "completed" else r["status"]
+        return runners, []
+    now = time.time() if now is None else now
+    newest = logic.parse_ts(runs[0].get("updated_at"))
+    extra = []
+    if newest is None or now - newest <= ALARM_MAX_AGE:
+        for b in logic.missing_branches(runs, branches):
+            got = get_json(f"{api}/actions/runs?branch={urllib.parse.quote(b, safe='')}&per_page={logic.DOTS}",
+                           h).get("workflow_runs", [])
+            extra += [x for x in ({**x, "ref": gh_ref(x, repo)} for x in got) if x["ref"] == b]  # no fork runs
+    every = runs + extra
+    out = []
+    for i, r in enumerate(logic.pick_heads(every, branches, key=gh_head_key)):
+        hist = runs if i == 0 else [x for x in every if gh_head_key(x) == gh_head_key(r)]
+        live = gh_state(r) in ("running", "queued")
+        out.append(github_run(repo, h, r, hist, fetch_jobs=(i == 0 or live)))
+    return runners, out
+
+
+def github_run(repo, h, r, runs, fetch_jobs=True):
+    jobs = get_json(r["jobs_url"] + "?per_page=50", h).get("jobs", []) if fetch_jobs else []
     hist = []
     for x in runs:
-        xs = GH_STATE.get(x["conclusion"] if x["status"] == "completed" else x["status"], x["status"])
+        xs = gh_state(x)
         hist.append({"state": xs, "secs": secs(x.get("run_started_at"), None if xs in ("running", "queued") else x.get("updated_at"))})
-    return runners, {
-            "forge": "github", "project": repo, "ref": r["head_branch"], "state": GH_STATE.get(st, st),
+    return {
+            "forge": "github", "project": repo, "ref": r["ref"], "state": gh_state(r),
             "id": r["id"], "updated": r.get("updated_at"), "url": r.get("html_url"), "workflow": r.get("name"),
             "stages": [{"name": r.get("name") or "jobs", "jobs": [{
                 "name": j["name"],

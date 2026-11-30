@@ -85,6 +85,80 @@ class GitlabProtectedBranches(PatchNet):
         self.assertEqual(logic.missing_branches(pls[:1], ("main", "staging")), ["staging"])
 
 
+def gh_run(id_, branch, conclusion, wf=1, updated=NOW_ISO, head_repo="o/r"):
+    status = "completed" if conclusion else "in_progress"
+    return {"id": id_, "head_branch": branch, "status": status, "conclusion": conclusion, "workflow_id": wf,
+            "name": {1: "ci", 2: "docs"}.get(wf, f"wf{wf}"), "jobs_url": f"https://api.github.com/x/{id_}/jobs",
+            "run_started_at": updated, "updated_at": updated, "html_url": f"https://gh/r/{id_}",
+            "head_repository": {"full_name": head_repo} if head_repo else None, "repository": {"full_name": "o/r"}}
+
+
+class GithubHeads(PatchNet):
+    """(#2) a newer run on another branch or from another workflow must not hide a red main."""
+
+    def poll(self, page, branch_routes=(), now=NOW_ISO):
+        net = self.use([*branch_routes, ("actions/runs?per_page", {"workflow_runs": page}),
+                        ("/jobs", {"jobs": []})])
+        _, pipelines = server.poll_github_repo("o/r", {}, now=logic.parse_ts(now))
+        return net, pipelines
+
+    def heads(self, pipelines):
+        return {(p["ref"], p["workflow"]): (p["id"], p["state"]) for p in pipelines}
+
+    def test_newer_green_feature_run_does_not_hide_a_red_main(self):
+        _, got = self.poll([gh_run(30, "feat/x", "success"), gh_run(29, "main", "failure"),
+                            gh_run(28, "staging", "success")])
+        self.assertEqual(self.heads(got), {("feat/x", "ci"): (30, "ok"), ("main", "ci"): (29, "failed"),
+                                           ("staging", "ci"): (28, "ok")})
+        self.assertEqual([f["ref"] for f in logic.new_failures(got, set())], ["main"])
+
+    def test_green_secondary_workflow_does_not_hide_a_red_ci_on_main(self):
+        _, got = self.poll([gh_run(30, "main", "success", wf=2), gh_run(29, "main", "failure", wf=1),
+                            gh_run(28, "main", "success", wf=1), gh_run(27, "staging", "success")])
+        self.assertEqual(self.heads(got), {("main", "docs"): (30, "ok"), ("main", "ci"): (29, "failed"),
+                                           ("staging", "ci"): (27, "ok")})
+        ci = next(p for p in got if p["id"] == 29)
+        self.assertEqual([r["state"] for r in ci["runs"]], ["failed", "ok"])  # its own workflow's history
+        self.assertEqual(len(logic.new_failures(got, set())), 1)
+
+    def test_alarm_branch_absent_from_the_page_is_queried_by_branch(self):
+        net, got = self.poll([gh_run(30, "feat/x", "success"), gh_run(29, "staging", "success")],
+                             [("runs?branch=main&", {"workflow_runs": [gh_run(5, "main", "failure")]})])
+        self.assertIn(("main", "ci"), self.heads(got))
+        self.assertEqual(self.heads(got)[("main", "ci")], (5, "failed"))
+        self.assertEqual(sum("runs?branch=" in u for u in net.calls), 1)
+        self.assertFalse(any("runs?branch=staging" in u for u in net.calls))
+
+    def test_request_count(self):
+        # runs page + jobs of the newest run (the runners call answers 404 here): 2; a finished
+        # protected-branch head needs no jobs call
+        net, _ = self.poll([gh_run(30, "feat/x", "success"), gh_run(29, "main", "failure"),
+                            gh_run(28, "staging", "success")])
+        self.assertEqual([u for u in net.calls if "/runners" not in u],
+                         ["https://api.github.com/repos/o/r/actions/runs?per_page=20",
+                          "https://api.github.com/x/30/jobs?per_page=50"])
+        net, _ = self.poll([gh_run(30, "feat/x", "success"), gh_run(29, "main", None),
+                            gh_run(28, "staging", "success")])
+        self.assertIn("https://api.github.com/x/29/jobs?per_page=50", net.calls)  # a live head shows its jobs
+
+    def test_no_branch_query_when_the_repo_is_stale(self):
+        net, _ = self.poll([gh_run(30, "feat/x", "success", updated="2026-06-01T00:00:00Z")])
+        self.assertFalse(any("runs?branch=" in u for u in net.calls))
+
+    def test_fork_pull_request_from_its_main_is_not_this_main(self):
+        net, got = self.poll([gh_run(30, "main", "failure", head_repo="someone/r"),
+                              gh_run(29, "main", "success"), gh_run(28, "staging", "success")])
+        self.assertEqual(self.heads(got)[("someone:main", "ci")], (30, "failed"))
+        self.assertEqual(self.heads(got)[("main", "ci")], (29, "ok"))
+        self.assertEqual(logic.new_failures(got, set()), [])
+        # a fork run returned by ?branch=main is dropped too
+        net, got = self.poll([gh_run(30, "feat/x", "success"), gh_run(29, "staging", "success")],
+                             [("runs?branch=main&", {"workflow_runs": [gh_run(6, "main", "failure", head_repo=None),
+                                                                       gh_run(5, "main", "success")]})])
+        self.assertEqual(self.heads(got)[("main", "ci")], (5, "ok"))
+        self.assertEqual(logic.new_failures(got, set()), [])
+
+
 def gl_job(id_, stage, status, created="2026-11-26T11:50:00Z", queued_duration=None):
     return {"id": id_, "name": f"job{id_}", "stage": stage, "status": status, "created_at": created,
             "queued_duration": queued_duration, "started_at": None, "finished_at": None, "duration": None}
@@ -128,7 +202,7 @@ class RealQueue(PatchNet):
         gh = [{"name": s, "status": s, "conclusion": None, "created_at": NOW_ISO}
               for s in ("queued", "waiting", "pending", "requested")]
         self.use([("repos/o/r/actions/runs", {"workflow_runs": [run]}), ("/x/jobs", {"jobs": gh})])
-        _, pipeline = server.poll_github_repo("o/r", {})
+        _, (pipeline,) = server.poll_github_repo("o/r", {})
         got = {j["name"]: (j["state"], j["ready"]) for j in pipeline["stages"][0]["jobs"]}
         self.assertEqual(got, {"queued": ("queued", True), "waiting": ("queued", False),
                                "pending": ("queued", False), "requested": ("queued", False)})
@@ -141,7 +215,7 @@ class GithubConclusions(PatchNet):
         run = {"id": 9, "status": "completed", "conclusion": conclusion, "head_branch": "main", "name": "ci",
                "jobs_url": "https://api.github.com/x/jobs", "run_started_at": NOW_ISO, "updated_at": NOW_ISO}
         self.use([("repos/o/r/actions/runs", {"workflow_runs": [run]}), ("/x/jobs", {"jobs": []})])
-        _, pipeline = server.poll_github_repo("o/r", {})
+        _, (pipeline,) = server.poll_github_repo("o/r", {})
         return pipeline
 
     def test_startup_failure_on_main_is_failed_and_fires_the_alarm(self):

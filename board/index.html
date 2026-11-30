@@ -395,7 +395,7 @@ function renderBoard(st) {
     return `<section class="train ${cls(s)}" data-key="${esc(pipeKey(p))}"${isRed(p) ? " data-pinned" : ""}${role(p.state) === "fail" ? " data-fail" : ""}>
       <i class="sig"></i>
       <div class="name"><b>${esc(short(p.project))}</b><span>${esc(p.ref)}${p.workflow ? `, ${esc(p.workflow)}` : ""}</span></div>
-      <div class="status">${flap(wordOf(p), STATUS_W, `t:${p.forge}:${p.project}:${p.ref}`)}<small>${slow ? `<em>slow</em>, ` : ""}${esc(how)}</small></div>
+      <div class="status">${flap(wordOf(p), STATUS_W, `t:${p.forge}:${p.project}:${p.ref}:${p.workflow || ""}`)}<small>${slow ? `<em>slow</em>, ` : ""}${esc(how)}</small></div>
       <div class="hist">${hist}</div>
       ${live ? stripHtml(p, drift) : ""}
     </section>`;
