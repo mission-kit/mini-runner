@@ -239,6 +239,37 @@ class GhRunnersCtl(BoardCtl):
         self.assertEqual(out.returncode, 0)
         self.assertIn("nothing to do", out.stdout)
 
+    def assert_refused(self, out, entry):
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn(entry, out.stderr)
+        self.assertIn("nothing done", out.stderr)
+        time.sleep(0.3)
+        self.assertEqual(self.children(), [], "a runner started despite a bad id")
+        self.assertFalse(list(self.run_dir.glob("gh-*.pid")), "a pidfile was written")
+        self.assertFalse(self.lock.exists(), "lock left behind")
+
+    def test_bad_ids_are_refused_before_anything_starts(self):
+        # a valid id first: it must not start either. A space separates ids, so it is never part of one.
+        for bad in ("it's", "$(id)", "a'b", "x/y", "*", 'q"q'):
+            with self.subTest(bad=bad):
+                self.env["GH_RUNNER_IDS"] = f"app {bad} api"
+                for cmd in ("start", "restart", "stop", "status"):
+                    self.assert_refused(self.ctl(cmd), f'"{bad}"')
+
+    def test_quote_in_runner_root_is_refused(self):
+        self.env["GH_RUNNER_ROOT"] = "/root/it's"
+        out = self.ctl("start")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("GH_RUNNER_ROOT", out.stderr)
+        self.assertEqual(self.children(), [])
+
+    def test_good_ids_are_accepted(self):
+        self.env["GH_RUNNER_IDS"] = "web-app.v2_X api"
+        out = self.ctl("start")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self.wait_for(lambda: len(self.children()) == 2))
+        self.assertTrue((self.run_dir / "gh-web-app.v2_X.pid").exists())
+
 
 class LockSection(unittest.TestCase):
     """A later script copies this lock: the three copies must stay the same text."""

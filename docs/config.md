@@ -18,14 +18,14 @@ ignored.
 | Key | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `gitlab` | array of objects | `[]` | no | GitLab instances to poll. A failing instance is one error line; a broken entry is skipped with one error line (`config: gitlab[N] ...`) and the rest of the board still shows. |
-| `gitlab[].url` | string | none | **yes** | Base URL, e.g. `https://gitlab.example.com`. `/api/v4` is appended. |
+| `gitlab[].url` | string | none | **yes** | Base URL, e.g. `https://gitlab.example.com`. `/api/v4` is appended. Must be `https://`: the token goes with every request. Plain `http://` is accepted only for `127.0.0.1`, `localhost` or `[::1]`; any other entry is skipped with a `config: gitlab[N]` error line. |
 | `gitlab[].token` | string (secret) | none | **yes** | Personal or project access token with scope `read_api`. Prefer a non-admin user (see Runners below). |
 | `gitlab[].name` | string | `"gitlab"` | no | Label shown on the board and in error lines. Part of each pipeline's key, so keep it stable. |
 | `gitlab[].projects` | array of `"group/project"` | none | no | Explicit project list; skips discovery. |
 | `gitlab[].all` | boolean | `false` | no | `true`: every project the token can see, paginated (up to 50 pages of 100). With an admin token that is the whole instance, at 2-3 requests per project per poll. |
 | `gitlab[].limit` | integer | `8` | no | Without `projects` or `all`: the N most recently active projects the token's user is a member of. |
 | `github` | object | absent | no | When present, GitHub repos are polled through the API. When absent, the board falls back to `gh_runner_logs`. |
-| `github.token` | string (secret) | none | no | Fine-grained token, read-only. Without it only public repos work, at 60 requests per hour. |
+| `github.token` | string (secret) | none | no | Fine-grained token, read-only. Without it only public repos work, at 60 requests per hour. Rate limit: each repo in `github.repos` costs about 3 to 5 requests per poll (3 when idle), so 360 to 600 an hour at the default 30 s `MINIRUNNER_POLL`. Without a token (60 an hour) one repo runs out within about 10 minutes; with one (5,000 an hour, shared by everything that uses the same account) budget for about 8 repos, 13 at most, or raise `MINIRUNNER_POLL`. |
 | `github.repos` | array of `"owner/repo"` | `[]` | yes, when `github` is set | Repos to poll. A broken repo is one error line. |
 | `gh_runner_logs` | object `{"owner/repo": "path"}` | `{}` | no | Only used when `github` is absent: reads the last job of each local actions-runner from its log, no token needed. `~` is expanded. Example: `{"acme/web-app": "~/mini-runner/run/gh-web-app.log"}`. |
 | `runner_name` | string | `"phone-runner"` | no | Name of this device's runner: shown next to the local runner metrics and used as the runner of jobs read from `gh_runner_logs`. |

@@ -2,7 +2,9 @@
 # gh-runners-ctl.sh start|stop|restart|status: GitHub Actions self-hosted runners (linux-arm64) in proot-distro.
 #
 # One actions-runner checkout and one process per repo, at $GH_RUNNER_ROOT/actions-runner-<id> inside proot.
-# GH_RUNNER_IDS lists the ids (space-separated), set in $MINIRUNNER_HOME/mini-runner.env.
+# GH_RUNNER_IDS lists the ids (space-separated), set in $MINIRUNNER_HOME/mini-runner.env. An id may hold
+# letters, digits, '.', '_' and '-' only: it ends up in file names and inside the single-quoted bash -c
+# command of start, so any other character is refused before anything runs.
 # --isolated: jobs must not see the Termux filesystem (see runner-ctl.sh). RUNNER_ALLOW_RUNASROOT=1 because
 # the proot user is "root". Files, in MINIRUNNER_RUN (default $MINIRUNNER_HOME/run): gh-<id>.pid, gh-<id>.log.
 #
@@ -163,6 +165,19 @@ if [ -z "$GH_RUNNER_IDS" ]; then
   echo "gh-runners-ctl: GH_RUNNER_IDS is empty (set it in $MINIRUNNER_HOME/mini-runner.env); nothing to do"
   exit 0
 fi
+# Ids (and GH_RUNNER_ROOT) are checked once, for every command, before the lock and before any runner is
+# touched. set -f: the list is split on spaces, never expanded as a glob (an id "*" stays "*").
+set -f
+for d in $GH_RUNNER_IDS; do
+  case $d in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+      printf '%s\n' "gh-runners-ctl: GH_RUNNER_IDS entry \"$d\" is not a valid id (letters, digits, '.', '_' and '-' only); nothing done" >&2
+      exit 2 ;;
+  esac
+done
+case $GH_RUNNER_ROOT in
+  *\'*) printf '%s\n' "gh-runners-ctl: GH_RUNNER_ROOT must not contain a single quote; nothing done" >&2; exit 2 ;;
+esac
 [ "$1" = status ] || take_lock
 rc=0
 for d in $GH_RUNNER_IDS; do

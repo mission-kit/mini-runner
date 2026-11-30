@@ -528,7 +528,29 @@ def gitlab_entry_problem(inst):
     if not isinstance(inst, dict):
         return "entry is not an object"
     missing = [k for k in ("url", "token") if not isinstance(inst.get(k), str) or not inst.get(k)]
-    return f"missing {' and '.join(missing)}" if missing else None
+    if missing:
+        return f"missing {' and '.join(missing)}"
+    return gitlab_url_problem(inst["url"])
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def gitlab_url_problem(url):
+    """The token goes out with every request: https only, plain http only to this device. The host is
+    parsed, not prefix-matched, so http://127.0.0.1:1@host and http://localhost.host are not loopback;
+    and a plain-http URL with "@" in its authority is refused outright, since URL parsers disagree on
+    where its host starts."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return "url is not a valid URL"
+    if u.scheme == "https" and host:
+        return None
+    if u.scheme == "http" and host in LOOPBACK_HOSTS and "@" not in u.netloc:
+        return None
+    return "url must start with https:// (plain http only for 127.0.0.1, localhost or [::1])"
 
 
 def gitlab_entry_label(inst, i):

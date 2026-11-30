@@ -47,6 +47,33 @@ class BadGitlabEntry(NoMetrics):
         self.assertIn("config: gitlab[3] (https://gl-b): missing token, entry skipped", errors)
         self.assertEqual(len(errors), 3)
 
+    def test_gitlab_url_must_be_https_or_loopback(self):
+        refused = ["http://gitlab.example.com", "http://127.0.0.1:1@evil.example.com",
+                   "http://localhost.evil.example.com", "http://127.0.0.1.evil.example.com",
+                   "http://user@localhost", "ftp://gitlab.example.com", "gitlab.example.com",
+                   "https://", "http://[::1"]
+        for url in refused:
+            with self.subTest(url=url):
+                self.assertIsNotNone(server.gitlab_entry_problem({"url": url, "token": "T"}))
+        for url in ("https://gitlab.example.com", "HTTPS://gitlab.example.com/", "http://127.0.0.1:8929",
+                    "http://localhost", "http://LOCALHOST:8080/gitlab", "http://[::1]:8929"):
+            with self.subTest(url=url):
+                self.assertIsNone(server.gitlab_entry_problem({"url": url, "token": "T"}))
+
+    def test_plain_http_entry_is_skipped_with_an_error_line(self):
+        calls = self.use([("/projects/o%2Fgood/pipelines?per_page", [gl_pl(1, "main", "success")]),
+                          ("/jobs", []), ("/runners/all", [])])
+        raw = server.collect({"gitlab": [
+            {"url": "http://gitlab.example.com", "token": "T", "name": "clear", "projects": ["o/bad"]},
+            {"url": "https://gl", "token": "T", "name": "gl", "projects": ["o/good"]},
+        ]})
+        self.assertEqual([p["project"] for p in raw["pipelines"]], ["o/good"])
+        self.assertEqual(len(raw["errors"]), 1)
+        self.assertTrue(raw["errors"][0].startswith("config: gitlab[0] (clear): url must start with https://"),
+                        raw["errors"])
+        self.assertTrue(raw["errors"][0].endswith(", entry skipped"))
+        self.assertFalse([u for u in calls.calls if "gitlab.example.com" in u], "the plain-http entry was polled")
+
     def test_gitlab_not_a_list(self):
         raw = server.collect({"gitlab": {"url": "https://gl"}})
         self.assertEqual(raw["errors"], ["config: gitlab must be a list of objects"])
