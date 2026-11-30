@@ -260,7 +260,8 @@ class BoardCtl(CtlBase):
                 if c["ended"] is None and c["p"].poll() is not None:
                     c["ended"] = time.monotonic() - t0
             time.sleep(0.005)
-        self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies), self.dump(calls))
+        if not self.wait_for(lambda: len(self.children()) >= self.copies):
+            self.fail(f"{len(self.children())} copies started, {self.copies} expected\n" + self.dump(calls))
         time.sleep(0.3)
         if len(self.children()) != self.copies or len(copies_running(self.marker, str(self.tmp))) != self.copies:
             self.fail(f"{len(self.children())} copies started, {self.copies} expected\n" + self.dump(calls))
@@ -282,6 +283,11 @@ class BoardCtl(CtlBase):
         for name in ("children", "copies"):
             f = self.run_dir / name
             out.append(f"== {name}:\n" + (f.read_text().rstrip() if f.exists() else "(none)"))
+        for f in sorted(self.run_dir.glob("*.out")) + sorted(self.run_dir.glob("*.log")):
+            out.append(f"== output of the copy, {f.name}:\n" + f.read_text(errors="replace").rstrip())
+        status = subprocess.run(["sh", "-x", str(REPO / self.script), "status"], env={**self.env, "PS4": "+ "},
+                                capture_output=True, text=True, timeout=60)
+        out.append(f"== status now: rc={status.returncode}\n" + (status.stdout + status.stderr).rstrip())
         out.append("== processes of this test:")
         out += [proc_line(pid) for pid in sorted(procs_with(str(self.tmp), str(self.tmp)) + self.children())]
         return "\n".join(out)
