@@ -18,7 +18,7 @@ MINIRUNNER_HOME=${MINIRUNNER_HOME:-$HOME/mini-runner}
 [ -f "$MINIRUNNER_HOME/mini-runner.env" ] && . "$MINIRUNNER_HOME/mini-runner.env"
 RUN=${MINIRUNNER_RUN:-$MINIRUNNER_HOME/run}
 PY=${MINIRUNNER_PYTHON:-python3}
-PID=$RUN/board.pid; OUT=$RUN/board.out; LOCK=$RUN/board.lock
+PID=$RUN/board.pid; OUT=$RUN/board.out; LOCK=$RUN/board.lock; CTL=board-ctl
 mkdir -p "$RUN"
 
 alive() {
@@ -26,18 +26,77 @@ alive() {
     && grep -q server.py "/proc/$p/cmdline" 2>/dev/null
 }
 
+# --- lock: the same text in scripts/gh-runners-ctl.sh, scripts/runner-ctl.sh and board/board-ctl.sh ---
+# Serialises start/stop/restart (Termux:Boot and an SSH session at the same moment). mkdir is atomic, so
+# whoever creates $LOCK holds it. The holder then writes "<pid> <start>" to $LOCK/pid, <start> being field
+# 22 of /proc/<pid>/stat (when that process started, in clock ticks since boot). The lock is stale only
+# when that process is gone: the pid is dead, or now belongs to a process with another start time (pids
+# are reused, after a reboot above all, and the lock directory survives one). A restart holds it for as
+# long as it takes.
+# With no readable pid (the holder died between mkdir and writing it, or an older version of these
+# scripts, which wrote none, holds it), the lock is stale once find -mmin +LOCK_ORPHAN_MIN matches it
+# (GNU find counts whole minutes: from 11 minutes old; the old one-minute rule fired at 2). Those
+# older versions held it for a whole restart: up to 30 s per runner to stop it, plus a check-repo.sh call
+# per runner, which has no timeout of its own. Ten minutes covers a restart of several runners over a
+# slow link; eleven is the longest such a leftover can block the scripts.
+# A stale lock is removed only under a second lock, $LOCK.reclaim, after checking again inside it: two
+# callers that both saw it stale would otherwise both remove it, the second one removing the lock the
+# first had just taken. $LOCK.reclaim is held for milliseconds; one that find -mmin +1 matches was left by
+# a call killed while reclaiming, and is removed.
+# Residual risks: two callers removing such a leftover $LOCK.reclaim in the same instant can both
+# reclaim. After a reboot, a process that gets the old holder's pid and started in the same clock tick
+# since boot passes for the holder; calls then fail with "another call holds" until $LOCK is removed.
+LOCK_ORPHAN_MIN=10
+
+# start time of process $1 (field 22 of /proc/$1/stat), empty when unknown or a zombie (dead, not reaped)
+proc_start() {
+  lock_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  lock_s=${lock_s##*) } # the command name (field 2) may hold spaces and parentheses
+  # shellcheck disable=SC2086
+  set -- $lock_s
+  [ "$1" = Z ] || [ $# -lt 20 ] || echo "${20}"
+}
+
+# is $LOCK stale? Anything unclear counts as held: a wrong "held" costs one call, a wrong "stale" two
+# copies of a runner.
+lock_stale() {
+  lock_pid=; lock_start=
+  { read -r lock_pid lock_start <"$LOCK/pid"; } 2>/dev/null
+  case $lock_pid in
+    '' | *[!0-9]*) [ -n "$(find "$LOCK" -maxdepth 0 -mmin +"$LOCK_ORPHAN_MIN" 2>/dev/null)" ]; return ;;
+  esac
+  kill -0 "$lock_pid" 2>/dev/null || [ -d "/proc/$lock_pid" ] || return 0
+  [ -n "$lock_start" ] && [ "$(proc_start "$lock_pid")" != "$lock_start" ]
+}
+
 take_lock() {
   i=0
   until mkdir "$LOCK" 2>/dev/null; do
-    # a lock older than a minute was left by a call that got killed
-    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; continue; fi
+    if lock_stale; then
+      if mkdir "$LOCK.reclaim" 2>/dev/null; then
+        # nobody else removes $LOCK while $LOCK.reclaim is ours, so this second look is final
+        if lock_stale; then rm -rf "$LOCK"; fi
+        rmdir "$LOCK.reclaim"
+        [ -d "$LOCK" ] || continue
+      elif [ -n "$(find "$LOCK.reclaim" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+        rmdir "$LOCK.reclaim" 2>/dev/null && continue
+      fi
+    fi
     i=$((i + 1))
-    if [ "$i" -ge 30 ]; then echo "board-ctl: another call holds $LOCK" >&2; exit 1; fi
+    if [ "$i" -ge 30 ]; then echo "$CTL: another call holds $LOCK" >&2; exit 1; fi
     sleep 1
   done
-  trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+  LOCK_ME="$$ $(proc_start $$)"
+  echo "$LOCK_ME" >"$LOCK/pid"
+  trap drop_lock EXIT
   trap 'exit 1' INT TERM HUP
 }
+
+# release $LOCK, only while it is still ours
+drop_lock() {
+  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$LOCK_ME" ] && rm -f "$LOCK/pid" && rmdir "$LOCK" 2>/dev/null
+}
+# --- end lock ---
 
 stop() {
   if alive; then
@@ -48,11 +107,23 @@ stop() {
   rm -f "$PID"
 }
 
+# Wait (up to 5 s) until the process just started reads as ours to alive(), so the lock is still held
+# then. Until the fork execs, its command line is still this script's, and a call taking the lock in that
+# moment would find the new pidfile not ours and start a second copy. Returns early if the process died.
+started_wait() {
+  i=0
+  while ! alive && kill -0 "$!" 2>/dev/null && [ "$i" -lt 50 ]; do
+    sleep 0.1 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+}
+
 start() {
   if alive; then echo "board already running (pid $p)"; return 0; fi
   cd "$HERE" || exit 1
   MINIRUNNER_LOG=${MINIRUNNER_LOG:-$RUN/board.log} setsid nohup "$PY" server.py >"$OUT" 2>&1 </dev/null &
   echo $! >"$PID"
+  started_wait
   echo "board started (pid $!)"
 }
 

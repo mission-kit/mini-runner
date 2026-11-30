@@ -28,6 +28,12 @@ def alive(pid):
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
+def start_time(pid):
+    """field 22 of /proc/<pid>/stat, what the control scripts record next to the lock holder's pid."""
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat.rsplit(")", 1)[1].split()[19])
+
+
 def procs_with(marker, tag):
     """pids whose command line holds both the marker and this test's temp dir."""
     out = []
@@ -89,6 +95,94 @@ class BoardCtl(CtlBase):
     script = "board/board-ctl.sh"
     marker = "server.py"
     copies = 1
+    lock_name = "board.lock"
+
+    @property
+    def lock(self):
+        return self.run_dir / self.lock_name
+
+    def make_lock(self, pid_line=None, age=0):
+        """a lock left by another call: pid_line None is a lock without a pid file (or an old-format one)."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.lock.mkdir()
+        self.addCleanup(shutil.rmtree, self.lock, True)
+        if pid_line is not None:
+            (self.lock / "pid").write_text(pid_line + "\n")
+        then = time.time() - age
+        os.utime(self.lock, (then, then))
+
+    def holder(self):
+        """a live process standing in for a call that holds the lock; returns its pid line."""
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p, f"{p.pid} {start_time(p.pid)}"
+
+    def waiting_start(self):
+        """a start that has to wait for the lock: after 2 s it must still be waiting, with nothing started."""
+        p = subprocess.Popen(["sh", str(REPO / self.script), "start"], env=self.env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(2)
+        self.assertIsNone(p.poll(), "start did not wait for the lock")
+        self.assertEqual(self.children(), [], "started while another call held the lock")
+        return p
+
+    def assert_started(self, out):
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self.wait_for(lambda: len(self.children()) == self.copies))
+        self.assertFalse(self.lock.exists(), "lock left behind")
+
+    def test_live_holder_keeps_the_lock_past_a_minute(self):
+        proc, line = self.holder()
+        self.make_lock(line, age=3600)  # a restart that has been running for an hour
+        p = self.waiting_start()
+        self.assertEqual((self.lock / "pid").read_text(), line + "\n")
+        proc.kill()  # the holder dies without releasing (left unreaped: a zombie holds nothing)
+        out, err = p.communicate(timeout=30)
+        self.assert_started(subprocess.CompletedProcess(p.args, p.returncode, out, err))
+
+    def test_dead_holder_lock_is_reclaimed(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.make_lock(f"{dead.pid} 1")
+        self.assert_started(self.ctl("start"))
+
+    def test_reused_pid_lock_is_reclaimed(self):
+        _, line = self.holder()
+        pid, start = line.split()
+        self.make_lock(f"{pid} {int(start) + 1}")  # same pid, another process: the holder is gone
+        self.assert_started(self.ctl("start"))
+
+    def test_old_lock_without_pid_is_reclaimed(self):
+        self.make_lock(age=15 * 60)
+        self.assert_started(self.ctl("start"))
+
+    def test_young_lock_without_pid_is_respected(self):
+        self.make_lock()  # its holder may still be about to write the pid, or be an older version
+        p = self.waiting_start()
+        shutil.rmtree(self.lock)  # that holder releases it
+        out, err = p.communicate(timeout=30)
+        self.assert_started(subprocess.CompletedProcess(p.args, p.returncode, out, err))
+
+    def test_leftover_reclaim_lock_is_removed(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.make_lock(f"{dead.pid} 1")
+        reclaim = self.run_dir / (self.lock_name + ".reclaim")
+        reclaim.mkdir()
+        self.addCleanup(shutil.rmtree, reclaim, True)
+        then = time.time() - 180
+        os.utime(reclaim, (then, then))
+        self.assert_started(self.ctl("start"))
+        self.assertFalse(reclaim.exists())
+
+    def test_concurrent_starts_over_a_stale_lock_run_one_copy(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.make_lock(f"{dead.pid} 1")
+        self.test_concurrent_starts_run_one_copy()
 
     def test_start_twice_runs_one_copy(self):
         self.assertEqual(self.ctl("start").returncode, 0)
@@ -130,18 +224,32 @@ class RunnerCtl(BoardCtl):
     script = "scripts/runner-ctl.sh"
     marker = "proot"
     copies = 1
+    lock_name = "runner.lock"
 
 
 class GhRunnersCtl(BoardCtl):
     script = "scripts/gh-runners-ctl.sh"
     marker = "proot"
     copies = 2
+    lock_name = "gh-runners.lock"
 
     def test_empty_ids_is_a_no_op(self):
         self.env["GH_RUNNER_IDS"] = ""
         out = self.ctl("start")
         self.assertEqual(out.returncode, 0)
         self.assertIn("nothing to do", out.stdout)
+
+
+class LockSection(unittest.TestCase):
+    """A later script copies this lock: the three copies must stay the same text."""
+
+    def test_lock_section_is_the_same_in_every_script(self):
+        sections = {}
+        for script in ("board/board-ctl.sh", "scripts/runner-ctl.sh", "scripts/gh-runners-ctl.sh"):
+            text = (REPO / script).read_text()
+            start = text.index("# --- lock:")
+            sections[script] = text[start:text.index("# --- end lock ---", start)]
+        self.assertEqual(len(set(sections.values())), 1, list(sections))
 
 
 del CtlBase
