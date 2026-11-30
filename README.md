@@ -207,7 +207,9 @@ check the narrowest token that answers it:
 - **GitHub:** a fine-grained personal access token limited to the repositories in `GH_RUNNER_REPOS`, with
   the repository permission **Administration: read-only** (Metadata: read-only comes with every
   fine-grained token). The check reads `GET /repos/{owner}/{repo}` (Metadata) and, for a public repository,
-  `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval` (Administration).
+  `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval` (Administration). A
+  fine-grained token belongs to one owner (a user or an organization), and the check takes one `GH_TOKEN`,
+  so the repositories in `GH_RUNNER_REPOS` must share that owner.
 - **GitLab:** a project access token with the **Maintainer** role and scope **`read_api`**; Maintainer is
   what the fork pipeline setting and the project's runner list need. A project token covers one project:
   with several in `GITLAB_RUNNER_PROJECTS`, or on GitLab.com Free (project access tokens need Premium or
@@ -217,8 +219,8 @@ check the narrowest token that answers it:
   as your whole account. Either would sit in the Termux home, next to jobs that run under the same
   Android uid.
 
-Keep the tokens out of `mini-runner.env` (it lives in the repository checkout, and what it exports reaches
-the board and the runners). Write a wrapper outside the proot rootfs that only the check runs,
+Keep the tokens out of `mini-runner.env`: it lives in the repository checkout, and what it exports is
+inherited by every process the boot and control scripts start, the board included. Write a wrapper outside the proot rootfs that only the check runs,
 `~/.config/mini-runner/check-repo`, `chmod 600`, keeping the lines of the forges you use:
 
 ```sh

@@ -71,11 +71,12 @@ With the repositories named there, `scripts/gh-runners-ctl.sh start` and `script
 check each one and refuse an unsafe repository. Install the boot script as the README describes.
 
 That check runs on the phone and needs its own read-only token there (README, "Device token for the start
-check"). Never run `gh auth login` or `glab auth login` on the phone, and never suggest it: a default login
-stores a token that can write to every repository of the account. Name the token to create instead:
+check"). Never run `gh auth login` or `glab auth login` on the phone, and never suggest it: a default
+`gh auth login` stores a token with the `repo` scope, write access to every repository of the account, and
+a `glab` login acts as the whole account. Name the token to create instead:
 
-- GitHub: fine-grained personal access token, only the repositories in `GH_RUNNER_REPOS`, Administration
-  read-only.
+- GitHub: fine-grained personal access token, only the repositories in `GH_RUNNER_REPOS` (one owner per
+  token), Administration read-only.
 - GitLab: project access token, Maintainer role, scope `read_api` (a personal access token with `read_api`
   only when it must cover several projects, or on GitLab.com Free).
 
