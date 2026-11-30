@@ -134,6 +134,33 @@ class RealQueue(PatchNet):
                                "pending": ("queued", False), "requested": ("queued", False)})
 
 
+class GithubConclusions(PatchNet):
+    """(#3) every completed-run conclusion GitHub sends maps to a board state; a broken workflow file is a failure."""
+
+    def pipeline_for(self, conclusion):
+        run = {"id": 9, "status": "completed", "conclusion": conclusion, "head_branch": "main", "name": "ci",
+               "jobs_url": "https://api.github.com/x/jobs", "run_started_at": NOW_ISO, "updated_at": NOW_ISO}
+        self.use([("repos/o/r/actions/runs", {"workflow_runs": [run]}), ("/x/jobs", {"jobs": []})])
+        _, pipeline = server.poll_github_repo("o/r", {})
+        return pipeline
+
+    def test_startup_failure_on_main_is_failed_and_fires_the_alarm(self):
+        pipeline = self.pipeline_for("startup_failure")
+        self.assertEqual(pipeline["state"], "failed")
+        self.assertEqual(pipeline["runs"][0]["state"], "failed")
+        self.assertEqual(len(logic.new_failures([pipeline], set())), 1)
+
+    def test_neutral_passes_and_stale_is_canceled(self):
+        # neutral passes a required status check (GitHub docs, protected branches); only GitHub sets stale
+        self.assertEqual(self.pipeline_for("neutral")["state"], "ok")
+        self.assertEqual(self.pipeline_for("stale")["state"], "canceled")
+
+    def test_every_conclusion_is_mapped(self):
+        for c in ("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required",
+                  "stale", "startup_failure"):
+            self.assertIn(c, server.GH_STATE, c)
+
+
 class PerProjectErrors(PatchNet):
     """(b) one broken project is an error line; the rest of the forge still shows."""
 

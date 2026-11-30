@@ -120,8 +120,11 @@ def try_json(url, headers, default):
 GL_STATE = {"success": "ok", "failed": "failed", "running": "running", "pending": "queued",
             "created": "queued", "waiting_for_resource": "queued", "preparing": "queued",
             "canceled": "canceled", "skipped": "skipped", "manual": "manual", "scheduled": "scheduled"}
-GH_STATE = {"success": "ok", "failure": "failed", "cancelled": "canceled", "skipped": "skipped",
-            "timed_out": "failed", "in_progress": "running", "queued": "queued", "waiting": "queued",
+# startup_failure: the workflow file itself is broken, the run never starts. neutral passes a required status
+# check (GitHub docs, protected branches). stale: GitHub gave up on the run, nothing ran to the end.
+GH_STATE = {"success": "ok", "neutral": "ok", "failure": "failed", "startup_failure": "failed",
+            "timed_out": "failed", "cancelled": "canceled", "stale": "canceled", "skipped": "skipped",
+            "in_progress": "running", "queued": "queued", "waiting": "queued",
             "pending": "queued", "requested": "queued", "action_required": "manual"}
 # Every "queued" job shows in the strip, but only the ones a runner could take right now are the real queue
 # (queue.count, queue.oldest_secs, the stalled-queue alert). Each job carries `ready` for that.
