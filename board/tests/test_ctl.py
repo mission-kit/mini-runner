@@ -14,6 +14,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 FAKE = """#!/bin/sh
+echo "$$ ppid=$PPID $0 $*" >> "$MINIRUNNER_RUN/copies"
 sh -c 'trap "" TERM; sleep 300' &
 echo $! >> "$MINIRUNNER_RUN/children"
 wait
@@ -58,6 +59,16 @@ def procs_with(marker, tag):
         if marker in cmd and tag in cmd and alive(int(d.name)):
             out.append(int(d.name))
     return out
+
+
+def proc_line(pid):
+    """pid, ppid, process group, state and command line of a process, for a failure dump."""
+    try:
+        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return f"{pid}: gone"
+    return f"{pid}: ppid={f[1]} pgid={f[2]} state={f[0]} start={f[19]} cmd={cmd.strip()!r}"
 
 
 def copies_running(marker, tag):
@@ -233,14 +244,47 @@ class BoardCtl(CtlBase):
         self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
 
     def test_concurrent_starts_run_one_copy(self):
-        ps = [subprocess.Popen(["sh", str(REPO / self.script), "start"], env=self.env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(3)]
-        for p in ps:
-            p.wait(60)
-        self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies))
+        # Each call runs under sh -x with its output kept, so a failure shows what every call did: whether two
+        # held the lock at once, one took the lock and judged the running copy dead, or one never took it.
+        env = {**self.env, "PS4": "+ "}
+        t0 = time.monotonic()
+        calls = []
+        for i in range(3):
+            trace = (self.tmp / f"trace-{i}").open("w")
+            self.addCleanup(trace.close)
+            p = subprocess.Popen(["sh", "-x", str(REPO / self.script), "start"], env=env, stdout=trace,
+                                 stderr=subprocess.STDOUT)
+            calls.append({"p": p, "spawned": time.monotonic() - t0, "ended": None})
+        while any(c["ended"] is None for c in calls) and time.monotonic() - t0 < 60:
+            for c in calls:
+                if c["ended"] is None and c["p"].poll() is not None:
+                    c["ended"] = time.monotonic() - t0
+            time.sleep(0.005)
+        self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies), self.dump(calls))
         time.sleep(0.3)
-        self.assertEqual(len(self.children()), self.copies)
-        self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
+        if len(self.children()) != self.copies or len(copies_running(self.marker, str(self.tmp))) != self.copies:
+            self.fail(f"{len(self.children())} copies started, {self.copies} expected\n" + self.dump(calls))
+
+    def dump(self, calls):
+        """what the concurrent calls did and left behind, printed only when the test fails."""
+        out = ["--- concurrent start evidence ---"]
+        for i, c in enumerate(calls):
+            out.append(f"== call {i}: pid={c['p'].pid} rc={c['p'].poll()} spawned={c['spawned']:.3f}s "
+                       f"ended={c['ended'] if c['ended'] is None else round(c['ended'], 3)}s")
+            out.append((self.tmp / f"trace-{i}").read_text(errors="replace").rstrip())
+        for f in sorted(self.run_dir.glob("*.pid")):
+            pid = f.read_text().strip()
+            out.append(f"== pidfile {f.name}: {pid!r} -> {proc_line(pid) if pid.isdigit() else '-'}")
+        out.append(f"== lock {self.lock.name}: " + (
+            f"present, entries={sorted(x.name for x in self.lock.iterdir())}" if self.lock.is_dir() else "absent"))
+        if (self.lock / "pid").exists():
+            out.append(f"== lock pid file: {(self.lock / 'pid').read_text()!r}")
+        for name in ("children", "copies"):
+            f = self.run_dir / name
+            out.append(f"== {name}:\n" + (f.read_text().rstrip() if f.exists() else "(none)"))
+        out.append("== processes of this test:")
+        out += [proc_line(pid) for pid in sorted(procs_with(str(self.tmp), str(self.tmp)) + self.children())]
+        return "\n".join(out)
 
     def test_stop_kills_the_process_group(self):
         self.ctl("start")
