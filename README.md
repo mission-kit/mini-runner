@@ -181,7 +181,9 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
 9. **Control scripts and boot.** `git clone https://github.com/mission-kit/mini-runner.git
    ~/mini-runner`, copy `scripts/mini-runner.env.example` to `~/mini-runner/mini-runner.env` and set
    `GH_RUNNER_IDS` (and `OVERLAY_IP_PREFIX` if you pinned an overlay address), then copy
-   `scripts/termux-boot/00-mini-runner` to `~/.termux/boot/` and make it executable.
+   `scripts/termux-boot/00-mini-runner` to `~/.termux/boot/` and make it executable. With
+   `GH_RUNNER_REPOS` or `GITLAB_RUNNER_PROJECTS` set, start checks each repository on the phone and needs a
+   read-only token there: see [Device token for the start check](#device-token-for-the-start-check).
 10. **Board config (HITL 4: read-only tokens, installed by the operator).** Create
     `~/.config/mini-runner/config.json` from `board/config.example.json`, `chmod 600`, with a GitLab
     `read_api` token and a GitHub fine-grained read-only token. Every key is documented in
@@ -194,6 +196,44 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
     of your fleet. Measured on the proven device: the three runner processes stayed up 1 d 21 h with no
     intervention (Android did not kill them); that is a measurement, not a passed acceptance: jobs passing
     throughout and recovery after a reboot were not checked.
+
+### Device token for the start check
+
+The board's tokens ([`docs/config.md`](docs/config.md)) serve the board only. The start check is separate:
+with `GH_RUNNER_REPOS` or `GITLAB_RUNNER_PROJECTS` set, the control scripts run `scripts/check-repo.sh` on
+the device at every start, and a runner whose repository was never verified there is refused. Give that
+check the narrowest token that answers it:
+
+- **GitHub:** a fine-grained personal access token limited to the repositories in `GH_RUNNER_REPOS`, with
+  the repository permission **Administration: read-only** (Metadata: read-only comes with every
+  fine-grained token). The check reads `GET /repos/{owner}/{repo}` (Metadata) and, for a public repository,
+  `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval` (Administration). A
+  fine-grained token belongs to one owner (a user or an organization), and the check takes one `GH_TOKEN`,
+  so the repositories in `GH_RUNNER_REPOS` must share that owner.
+- **GitLab:** a project access token with the **Maintainer** role and scope **`read_api`**; Maintainer is
+  what the fork pipeline setting and the project's runner list need. A project token covers one project:
+  with several in `GITLAB_RUNNER_PROJECTS`, or on GitLab.com Free (project access tokens need Premium or
+  Ultimate there), use a personal access token with `read_api` only, from a user with Maintainer on them.
+- **Not `gh auth login` or `glab auth login` on the device.** A default `gh auth login` stores an OAuth
+  token with the `repo` scope, write access to every repository the account can reach; a `glab` login acts
+  as your whole account. Either would sit in the Termux home, next to jobs that run under the same
+  Android uid.
+
+Keep the tokens out of `mini-runner.env`: it lives in the repository checkout, and what it exports is
+inherited by every process the boot and control scripts start, the board included. Write a wrapper outside the proot rootfs that only the check runs,
+`~/.config/mini-runner/check-repo`, `chmod 600`, keeping the lines of the forges you use:
+
+```sh
+export GH_TOKEN=...            # GitHub, as above
+export GITLAB_TOKEN=...        # GitLab, as above
+export GITLAB_HOST=gitlab.com  # the token's server, the only one check-repo.sh sends it to
+exec sh "${MINIRUNNER_HOME:-$HOME/mini-runner}/scripts/check-repo.sh" "$@"
+```
+
+Then set `MINIRUNNER_CHECK_REPO="$HOME/.config/mini-runner/check-repo"` in `mini-runner.env`, and re-check
+by hand with `sh ~/.config/mini-runner/check-repo OWNER/REPO`. The device needs neither `gh` nor `glab`:
+without them the check calls the API with `curl`, and with them these variables take precedence over a
+stored login.
 
 
 ## Public repositories

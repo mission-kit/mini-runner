@@ -22,8 +22,22 @@ PID=$RUN/board.pid; OUT=$RUN/board.out; LOCK=$RUN/board.lock; CTL=board-ctl
 mkdir -p "$RUN"
 
 alive() {
-  [ -f "$PID" ] && p=$(cat "$PID") && [ -n "$p" ] && kill -0 "$p" 2>/dev/null \
-    && grep -q server.py "/proc/$p/cmdline" 2>/dev/null
+  [ -f "$PID" ] && p=$(cat "$PID") && [ -n "$p" ] || return 1
+  alive_n=0
+  while kill -0 "$p" 2>/dev/null; do
+    alive_c=$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null) # read once: it changes under us at each exec
+    case $alive_c in
+      *server.py*) return 0 ;;
+      *[!\ ]*) return 1 ;;
+    esac
+    # An empty command line is a process in the middle of an exec (setsid execs nohup, which execs the
+    # program; the kernel shows no arguments until the new program is mapped): look again, for up to a
+    # second, before taking the pidfile for someone else's.
+    [ "$alive_n" -lt 20 ] || return 1
+    sleep 0.05 2>/dev/null || sleep 1
+    alive_n=$((alive_n + 1))
+  done
+  return 1
 }
 
 # --- lock: the same text in scripts/gh-runners-ctl.sh, scripts/runner-ctl.sh and board/board-ctl.sh ---

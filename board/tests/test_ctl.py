@@ -19,6 +19,19 @@ echo $! >> "$MINIRUNNER_RUN/children"
 wait
 """
 
+# A nohup stand-in that stretches the moment inside execve when /proc/<pid>/cmdline reads empty: it shows its
+# command line for 0.15 s, blanks its own argument area (arg_start/arg_end, fields 48 and 49 of
+# /proc/self/stat) for 0.6 s, then execs the program, as nohup does.
+SLOW_EXEC_NOHUP = """#!/usr/bin/env python3
+import ctypes, os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+time.sleep(0.15)
+f = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+ctypes.memset(int(f[45]), 0, int(f[46]) - int(f[45]))
+time.sleep(0.6)
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
 
 def alive(pid):
     try:
@@ -44,6 +57,21 @@ def procs_with(marker, tag):
             continue
         if marker in cmd and tag in cmd and alive(int(d.name)):
             out.append(int(d.name))
+    return out
+
+
+def copies_running(marker, tag):
+    """the copies among procs_with(): a match whose parent is itself a match is that copy's own fork that has
+    not exec'd yet (it still shows the parent's command line), not a second copy."""
+    pids = procs_with(marker, tag)
+    out = []
+    for pid in pids:
+        try:
+            ppid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except OSError:
+            continue
+        if ppid not in pids:
+            out.append(pid)
     return out
 
 
@@ -184,12 +212,25 @@ class BoardCtl(CtlBase):
         self.make_lock(f"{dead.pid} 1")
         self.test_concurrent_starts_run_one_copy()
 
+    def test_start_during_an_exec_runs_one_copy(self):
+        # the second start comes while the first copy's command line reads empty: still running, not stale
+        nohup = self.tmp / "bin" / "nohup"
+        nohup.write_text(SLOW_EXEC_NOHUP)
+        nohup.chmod(0o755)
+        self.assertEqual(self.ctl("start").returncode, 0)
+        time.sleep(0.3)
+        out = self.ctl("start")
+        self.assertNotIn("started", out.stdout)
+        self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies))
+        time.sleep(0.3)
+        self.assertEqual(len(self.children()), self.copies)
+
     def test_start_twice_runs_one_copy(self):
         self.assertEqual(self.ctl("start").returncode, 0)
         out = self.ctl("start")
         self.assertIn("already running", out.stdout)
         self.assertTrue(self.wait_for(lambda: len(self.children()) == self.copies))
-        self.assertEqual(len(procs_with(self.marker, str(self.tmp))), self.copies)
+        self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
 
     def test_concurrent_starts_run_one_copy(self):
         ps = [subprocess.Popen(["sh", str(REPO / self.script), "start"], env=self.env,
@@ -198,8 +239,8 @@ class BoardCtl(CtlBase):
             p.wait(60)
         self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies))
         time.sleep(0.3)
-        self.assertEqual(len(procs_with(self.marker, str(self.tmp))), self.copies)
         self.assertEqual(len(self.children()), self.copies)
+        self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
 
     def test_stop_kills_the_process_group(self):
         self.ctl("start")
@@ -208,7 +249,7 @@ class BoardCtl(CtlBase):
         self.assertTrue(all(alive(k) for k in kids))
         self.assertEqual(self.ctl("stop").returncode, 0)
         self.assertTrue(self.wait_for(lambda: not any(alive(k) for k in kids)), "a child survived stop")
-        self.assertEqual(procs_with(self.marker, str(self.tmp)), [])
+        self.assertEqual(copies_running(self.marker, str(self.tmp)), [])
         self.assertFalse(list(self.run_dir.glob("*.lock")), "lock left behind")
 
     def test_stale_pidfile_does_not_block_start(self):

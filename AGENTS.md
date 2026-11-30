@@ -70,6 +70,21 @@ Copy `scripts/mini-runner.env.example` to `~/mini-runner/mini-runner.env` on the
 With the repositories named there, `scripts/gh-runners-ctl.sh start` and `scripts/runner-ctl.sh start`
 check each one and refuse an unsafe repository. Install the boot script as the README describes.
 
+That check runs on the phone and needs its own read-only token there (README, "Device token for the start
+check"). Never run `gh auth login` or `glab auth login` on the phone, and never suggest it: a default
+`gh auth login` stores a token with the `repo` scope, write access to every repository of the account, and
+a `glab` login acts as the whole account. Name the token to create instead:
+
+- GitHub: fine-grained personal access token, only the repositories in `GH_RUNNER_REPOS` (one owner per
+  token), Administration read-only.
+- GitLab: project access token, Maintainer role, scope `read_api` (a personal access token with `read_api`
+  only when it must cover several projects, or on GitLab.com Free).
+
+**OPERATOR** creates the token and types it into `~/.config/mini-runner/check-repo` on the phone, mode 600,
+from the template in the README; you never see it. You set
+`MINIRUNNER_CHECK_REPO="$HOME/.config/mini-runner/check-repo"` in `mini-runner.env`, then run
+`sh ~/.config/mini-runner/check-repo OWNER/REPO` on the phone and expect `ok`.
+
 ## 5. Route jobs
 
 **OPERATOR** approves the CI change, since it changes CI for everyone on the repository. Propose a diff:
