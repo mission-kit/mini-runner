@@ -113,6 +113,9 @@ bill: GitHub bills artifact storage by the hour over the month, and deleting an 
 without removing what has already accrued (see
 [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
 
+Moving jobs to your own runner does not shrink that storage: artifacts are stored on GitHub wherever they were
+built. [`storage.md`](storage.md) covers retention, conditional uploads and keeping build outputs on your own host.
+
 ## What it does not tell you
 
 - Which workflow or job used the minutes. The billing report goes down to repository and SKU, not further.
