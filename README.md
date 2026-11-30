@@ -315,7 +315,7 @@ scheduled plan, and its only automatic start is the Termux:Boot script you insta
 ```
 board/           the board: server.py, logic.py, store.py, index.html, board-ctl.sh, tests/
 scripts/         check-repo.sh, runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
-docs/            public-repos.md, hosts.md, config.md (every config key and variable), screenshots/
+docs/            public-repos.md, hosts.md, config.md (every config key and variable), leaving-hosted.md, screenshots/
 AGENTS.md        the script a coding agent follows to install the recipe with you
 assets/logo.svg  the Mission Kit logo (see Trademark)
 plan-template.md the setup as a Mission Kit plan for /start-project
