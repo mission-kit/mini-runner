@@ -137,24 +137,65 @@ def raw_state(pipelines, runners=RUNNERS, device=DEVICE, running=0, errors=()):
             "device": dict(device), "runner": {"configured": True, "up": True, "running": running, "name": "phone-runner"}}
 
 
-def history(temp_peak=36.0, low_batt=False):
+def gh_run(project, name, ago, secs, result):
+    """One exact job from a local GitHub runner log: started `ago` seconds before NOW, ran `secs`."""
+    return {"forge": "github", "project": project, "job": name, "start": NOW - ago,
+            "end": NOW - ago + secs if secs is not None else None, "result": result if secs is not None else None,
+            "approx": False}
+
+
+def gl_span(ago, secs):
+    """One approximate busy span from gitlab-runner metrics: no project, job or result."""
+    return {"forge": "gitlab", "project": None, "job": None, "start": NOW - ago,
+            "end": NOW - ago + secs if secs is not None else None, "result": None, "approx": True}
+
+
+# the jobs this device ran over the last 24 h (device_runs), oldest first: exact GitHub jobs (one failed, one
+# canceled) and approximate GitLab busy spans
+RUNS = [
+    gh_run("acme/mobile", "android", 84000, 540, "success"),
+    gl_span(80000, 1500),
+    gh_run("lib/utils", "ci", 60000, 95, "success"),
+    gh_run("lib/parser", "ci", 50000, 900, "failed"),
+    gl_span(43000, 900),
+    gl_span(30000, 2400),
+    gh_run("acme/mobile", "android", 21600, 610, "success"),
+    gl_span(14400, 600),
+    gh_run("acme/mobile", "android", 9000, 590, "canceled"),
+    gh_run("acme/docs-site", "pages", 3600, 140, "success"),
+]
+
+
+def history(temp_peak=36.0, low_batt=False, runs=RUNS):
+    """Device samples every 5 min; CPU and memory rise while a job runs. The board was stopped for 45 min
+    around 06:00 (no samples there), so every line breaks instead of bridging the gap."""
     out = []
     for i in range(0, 86400, 300):
         h = i / 3600
+        if 15.5 <= h < 16.25:
+            continue
+        t = NOW - 86400 + i
+        busy = any(r["start"] <= t <= (r["end"] if r["end"] is not None else NOW) for r in runs)
         bump = math.exp(-((h - 15) / 2.2) ** 2)  # afternoon usage peak
         temp = 31 + (temp_peak - 31) * bump + 0.6 * math.sin(h * 1.3)
         batt = max(20, 80 - (h - 9) * 3.6) if low_batt and h > 9 else 80 + 1.5 * math.sin(h * 0.8)
-        out.append({"t": NOW - 86400 + i, "temp": round(temp, 1), "battery": round(batt)})
+        cpu = (56 + 6 * math.sin(h * 3)) if busy else 4 + 2 * abs(math.sin(h * 2.1))
+        mem = (64 + 3 * math.sin(h)) if busy else 41 + 3 * math.sin(h * 0.7)
+        out.append({"t": t, "temp": round(temp, 1), "battery": round(batt), "cpu": round(cpu), "mem": round(mem)})
     return out
 
 
-def finish(raw, hist=None):
+def finish(raw, hist=None, runs=RUNS):
     """raw poller output -> /api/state, through the board's own build_state (throwaway store, no vibration)."""
     store = Store(Path(tempfile.gettempdir()) / "mini-runner-screenshots-unused.json")  # never saved
     st = server.build_state(json.loads(json.dumps(raw)), store, NOW, lambda: None)
     st["updated"] = NOW - 4
-    st["device_history"] = hist or history()
+    st["device_history"] = hist or history(runs=runs)
+    st["device_runs"] = runs
     return st
+
+
+RUNS_OPEN = RUNS + [gl_span(1500, None)]  # still running: the band reaches now
 
 
 def scenes():
@@ -162,7 +203,7 @@ def scenes():
     return {
         # a job running on the phone, another on a build box; the rest of the board finished
         "running": finish(raw_state([web_app(2, 128), mobile_running(), *DONE], device=hot, running=1),
-                          history(temp_peak=39)),
+                          history(temp_peak=39, runs=RUNS_OPEN), RUNS_OPEN),
         # jobs ready for a runner for 7 min while every runner idles: the stalled-queue alert
         "waiting": finish(raw_state([
             pipe("acme/api", "staging", "queued", 30, [

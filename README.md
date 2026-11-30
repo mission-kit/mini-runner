@@ -301,7 +301,10 @@ first `start` with this recipe, kill the old process groups (`kill -s TERM -- -<
 - **Runners column.** Every runner the forges report, plus any seen in job data, and a line for this
   device's gitlab-runner when `runner_metrics` is set.
 - **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes on a phone, the whole system on a Linux host) and memory, plus a 24 h
-  battery and temperature chart. A new failure on main or staging vibrates the phone once.
+  chart: battery, CPU and memory on a 0-100% scale, temperature on its own scale, and a band for each job
+  this device ran (a red tick on top for a failed one, dashed edges for a GitLab busy span, which is only
+  known to the poll interval). A host without a battery gets the same chart as "This host", without battery
+  and temperature. A new failure on main or staging vibrates the phone once.
 
 | Waiting, stalled queue | On hold (manual) |
 |---|---|

@@ -168,6 +168,18 @@ class RunnerMetrics(NoMetrics):
         ])
 
 
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_chart_line_breaks_on_missing_values_and_gaps(self):
+        # a null or absent value (macOS cpu, samples older than cpu/mem) and a gap of over 15 min break the line
+        # instead of drawing it to zero or bridging it; a lone sample stays a dot
+        html = (HERE / "index.html").read_text()
+        fn = re.search(r"function chartPaths\(.*?\n\}", html, re.S).group(0)
+        h = [{"t": 0, "cpu": 10}, {"t": 300, "cpu": 20}, {"t": 600, "cpu": None}, {"t": 900, "cpu": 30},
+             {"t": 1200}, {"t": 1500, "cpu": 40}, {"t": 1800, "cpu": 50}, {"t": 4800, "cpu": 60}]
+        js = f"{fn}\nconsole.log(chartPaths({json.dumps(h)}, 'cpu', t => t / 100, v => v, false, 100))"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out, "M0.0,10.0 L3.0,20.0 M9.0,30.0 L9.0,30.0 M15.0,40.0 L18.0,50.0 M48.0,60.0 L48.0,60.0")
+
 class NeutralDefaults(unittest.TestCase):
     def test_no_local_runner_logs_by_default(self):
         self.assertFalse(hasattr(server, "GH_LOGS"))
