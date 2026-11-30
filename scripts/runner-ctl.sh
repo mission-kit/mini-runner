@@ -11,6 +11,8 @@ set -u
 MINIRUNNER_HOME=${MINIRUNNER_HOME:-$HOME/mini-runner}
 # shellcheck disable=SC1091
 [ -f "$MINIRUNNER_HOME/mini-runner.env" ] && . "$MINIRUNNER_HOME/mini-runner.env"
+# a GITLAB_HOST set there without export must still reach check-repo.sh, which otherwise asks gitlab.com
+[ -n "${GITLAB_HOST:-}" ] && export GITLAB_HOST
 RUN=${MINIRUNNER_RUN:-$MINIRUNNER_HOME/run}
 PROOT_DISTRO=${PROOT_DISTRO:-ubuntu}
 GITLAB_RUNNER_BIN=${GITLAB_RUNNER_BIN:-/usr/local/bin/gitlab-runner}

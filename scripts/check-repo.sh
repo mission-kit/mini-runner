@@ -15,7 +15,8 @@
 #
 # Reads only: it never changes a setting. GitHub needs repository admin read, through `gh` (MINIRUNNER_GH
 # overrides the binary) or GH_TOKEN with curl. GitLab needs Maintainer read, through `glab`
-# (MINIRUNNER_GLAB) or GITLAB_TOKEN with curl.
+# (MINIRUNNER_GLAB) or GITLAB_TOKEN with curl. GITLAB_TOKEN is sent only to a host named in GITLAB_HOST,
+# gitlab.com included: with the token and no GITLAB_HOST, a GitLab target is UNVERIFIED and nothing is sent.
 # Exit: 0 every repository is safe, 1 at least one is unsafe, 2 usage, 3 could not verify.
 set -u
 GH=${MINIRUNNER_GH:-gh}
@@ -33,12 +34,13 @@ api() {
 }
 
 GLAB=${MINIRUNNER_GLAB:-glab}
+GITLAB_HOST_GIVEN=${GITLAB_HOST:-}
 GITLAB_HOST=${GITLAB_HOST:-gitlab.com}
 
 gl_api() {
   if command -v "$GLAB" >/dev/null 2>&1; then
     "$GLAB" api --hostname "$GITLAB_HOST" "$1" 2>/dev/null
-  elif [ -n "${GITLAB_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
+  elif [ -n "${GITLAB_TOKEN:-}" ] && [ -n "$GITLAB_HOST_GIVEN" ] && command -v curl >/dev/null 2>&1; then
     curl -fsS -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "https://$GITLAB_HOST/api/v4/$1" 2>/dev/null
   else
     return 3
@@ -55,6 +57,10 @@ except Exception: print("unknown")'; }
 check_gitlab() {
   project=$1
   id=$(printf %s "$project" | sed 's|/|%2F|g')
+  if ! command -v "$GLAB" >/dev/null 2>&1 && [ -n "${GITLAB_TOKEN:-}" ] && [ -z "$GITLAB_HOST_GIVEN" ]; then
+    echo "UNVERIFIED gitlab:$project: GITLAB_TOKEN is sent only to the host named in GITLAB_HOST, and it is not set (for gitlab.com, set GITLAB_HOST=gitlab.com)"
+    worse 3; return
+  fi
   body=$(gl_api "projects/$id")
   visibility=$(printf %s "$body" | field visibility)
   if [ -z "$visibility" ]; then

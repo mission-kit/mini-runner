@@ -21,6 +21,12 @@ f="$FIXTURES/$(printf %s "$1" | sed 's|[/?=&%]|_|g').json"
 [ -f "$f" ] && cat "$f" || exit 1
 """
 FAKE_PROOT = "#!/bin/sh\nsleep 300\n"
+# fake curl: records its arguments, one call per line, and fails like curl -f on an HTTP error
+FAKE_CURL = """#!/bin/sh
+printf '%s\\n' "$*" >>"$CURL_LOG"
+exit 22
+"""
+FAKE_TOKEN = "fake-gitlab-token"
 
 
 class Base(unittest.TestCase):
@@ -36,6 +42,7 @@ class Base(unittest.TestCase):
             (self.bin / name).chmod(0o755)
         self.env = {**os.environ, "FIXTURES": str(self.fix), "MINIRUNNER_GH": str(self.bin / "gh"),
                     "MINIRUNNER_GLAB": str(self.bin / "glab"), "GH_TOKEN": "", "GITLAB_TOKEN": ""}
+        self.env.pop("GITLAB_HOST", None)
 
     def put(self, path, body):
         name = path
@@ -56,6 +63,17 @@ class Base(unittest.TestCase):
 
     def check(self, *targets, env=None):
         return subprocess.run(["sh", str(CHECK), *targets], capture_output=True, text=True, env=env or self.env)
+
+    def token_without_glab(self):
+        """GITLAB_TOKEN set, `glab` absent and a recording fake curl first on PATH: the curl path."""
+        (self.bin / "curl").write_text(FAKE_CURL)
+        (self.bin / "curl").chmod(0o755)
+        self.curl_log = self.tmp / "curl.log"
+        self.env.update(GITLAB_TOKEN=FAKE_TOKEN, MINIRUNNER_GLAB=str(self.bin / "absent"),
+                        CURL_LOG=str(self.curl_log), PATH=f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+
+    def curl_calls(self):
+        return self.curl_log.read_text().splitlines() if self.curl_log.exists() else []
 
 
 class CheckRepo(Base):
@@ -116,6 +134,24 @@ class CheckRepo(Base):
     def test_gitlab_unreadable_is_unverified(self):
         self.assertEqual(self.check("gitlab:acme/none").returncode, 3)
 
+    def test_gitlab_token_without_a_named_host_is_never_sent(self):
+        self.token_without_glab()
+        r = self.check("gitlab:acme/api")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("UNVERIFIED gitlab:acme/api", r.stdout)
+        self.assertIn("GITLAB_HOST", r.stdout)
+        self.assertEqual(self.curl_calls(), [])
+
+    def test_gitlab_token_goes_to_the_named_host_only(self):
+        self.token_without_glab()
+        for host in ("gitlab.example.com", "gitlab.com"):
+            self.curl_log.unlink(missing_ok=True)
+            self.check("gitlab:acme/api", env={**self.env, "GITLAB_HOST": host})
+            calls = self.curl_calls()
+            self.assertTrue(calls, host)
+            for call in calls:
+                self.assertIn(f"https://{host}/api/v4/projects/acme%2Fapi", call)
+
 
 @unittest.skipUnless(shutil.which("setsid"), "needs setsid")
 class StartRefusal(Base):
@@ -174,6 +210,27 @@ class StartRefusal(Base):
         r = self.ctl("runner-ctl.sh", "start", GITLAB_RUNNER_PROJECTS="acme/unknown")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("never verified", r.stdout)
+
+    def test_gitlab_host_from_the_env_file_reaches_the_check(self):
+        # set in mini-runner.env without export, as the example does
+        (self.tmp / "mini-runner.env").write_text('GITLAB_RUNNER_PROJECTS="acme/api"\nGITLAB_HOST=gitlab.example.com\n')
+        self.token_without_glab()
+        r = self.ctl("runner-ctl.sh", "start")
+        self.assertNotEqual(r.returncode, 0, r.stdout)  # the fake curl reads nothing: never verified
+        calls = self.curl_calls()
+        self.assertTrue(calls, r.stdout)
+        for call in calls:
+            self.assertIn("https://gitlab.example.com/api/v4/", call)
+            self.assertNotIn("https://gitlab.com/", call)
+
+    def test_glab_is_asked_about_the_host_from_the_env_file(self):
+        (self.tmp / "mini-runner.env").write_text('GITLAB_RUNNER_PROJECTS="acme/api"\nGITLAB_HOST=gitlab.example.com\n')
+        hosts = self.tmp / "glab-hosts"
+        (self.bin / "glab").write_text(f'#!/bin/sh\nprintf "%s\\n" "$3" >>"{hosts}"\n' + FAKE_API.split("\n", 1)[1])
+        self.gitlab("acme/api", "private")
+        r = self.ctl("runner-ctl.sh", "start")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(set(hosts.read_text().split()), {"gitlab.example.com"})
 
 
 if __name__ == "__main__":
