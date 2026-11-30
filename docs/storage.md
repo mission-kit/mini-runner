@@ -135,6 +135,9 @@ ssh build-box 'sudo -u ci-runner ls -1t ~ci-runner/builds/app'                  
 ssh build-box 'sudo -u ci-runner tar -C ~ci-runner/builds/app -cf - RUN_ID' | tar -xf -
 ```
 
+The `tar` line streams through a pipe, so `sudo` cannot ask for a password there: allow your user to run
+commands as `ci-runner` without one, or copy the build somewhere readable first.
+
 On the phone the runner lives inside proot, so `$HOME` in the job is the proot user's home, while sshd runs
 in Termux outside it. Going through `proot-distro` should work (not yet tried on a device):
 
@@ -143,7 +146,7 @@ ssh phone-runner "proot-distro login ubuntu -- sh -c 'cd \"\$HOME/builds/app\" &
 ```
 
 The board does not serve files: `board/server.py` answers only its page, its icons and `/api/state`.
-Use ssh/scp, or put a file server of your own in front of the directory if you need links.
+Use ssh, or put a file server of your own in front of the directory if you need links.
 
 Things to weigh before you switch: the outputs are only as safe as the host's disk, nobody without ssh
 access can download them, and a job on a GitHub-hosted runner cannot reach them.
