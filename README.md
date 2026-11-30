@@ -15,6 +15,7 @@ screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build
 |---|---|---|---|
 | Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device; the walkthrough below |
 | Linux computer or VPS | Official runners installed as the forge's own service | Yes; battery and temperature stay blank | Guided in [`docs/hosts.md`](docs/hosts.md); no scripts shipped for it |
+| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); not run on a Mac yet |
 | Any computer | none | Yes: watch runners and pipelines that live elsewhere | Works today (`python3 board/server.py`) |
 
 Private and public repositories both work. For a public one, turn on the approval gate for fork pull

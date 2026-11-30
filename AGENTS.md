@@ -49,7 +49,7 @@ Details and the reasoning: `docs/public-repos.md`.
 - **Android phone:** follow `README.md`, Quick start, steps 1 to 6 (Termux from one source, battery and
   background settings, proot-distro Ubuntu, the runner binaries with checksum verification). **OPERATOR**
   does every tap on the device; you may run `adb` or `ssh` commands once the operator has connected it.
-- **Linux computer or VPS:** follow `docs/hosts.md`. Use a dedicated unprivileged user for the runner.
+- **Linux computer, VPS or macOS computer:** follow `docs/hosts.md`. Use a dedicated unprivileged user for the runner.
 
 ## 3. Register the runners
 
