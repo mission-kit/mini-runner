@@ -16,7 +16,8 @@ Checked against GitHub's documentation on 2026-11-30. Sources are linked in each
   10 GB; at the default limit GitHub evicts old entries instead. Entries not used for 7 days are removed.
 - **Logs and job summaries** do not count toward artifact storage.
 - GitHub's billing page describes storage charges for **private** repositories. It names no exception for
-  artifacts uploaded from a self-hosted runner, and also does not say so in as many words. To see what your
+  artifacts uploaded from a self-hosted runner, but it does not state outright that they are billed either.
+  The artifact is stored on GitHub in both cases. To see what your
   account is charged, look for storage rows in your own billing report: `scripts/actions-usage.sh` counts
   them under the minutes table.
 
@@ -68,11 +69,13 @@ Sources: [Managing GitHub Actions settings for a repository](https://docs.github
 
 ## 3. Upload big outputs only when someone needs them
 
-Build on every push, upload only on a tag, a manual run or a pull request label:
+Build on every push to `main`, every pull request update and every tag; upload only on a tag, a manual run
+or a pull request label:
 
 ```yaml
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -124,15 +127,16 @@ there instead of uploading them:
 Each run gets its own directory named after `GITHUB_RUN_ID` (a re-run keeps the same id and overwrites
 it). The newest `KEEP` directories by modification time stay; older ones are deleted.
 
-Fetch a build over the same ssh access you use for the host:
+`$HOME` is the home of the user the runner runs as. On a Linux host set up as in [`hosts.md`](hosts.md)
+that is `ci-runner`, which has no ssh keys, so fetch as your own user through `sudo`:
 
 ```sh
-ssh build-box 'ls -1t builds/app'                 # newest first
-scp -r build-box:builds/app/RUN_ID ./app-RUN_ID
+ssh build-box 'sudo -u ci-runner ls -1t ~ci-runner/builds/app'                      # newest first
+ssh build-box 'sudo -u ci-runner tar -C ~ci-runner/builds/app -cf - RUN_ID' | tar -xf -
 ```
 
 On the phone the runner lives inside proot, so `$HOME` in the job is the proot user's home, while sshd runs
-in Termux outside it. Go through `proot-distro`:
+in Termux outside it. Going through `proot-distro` should work (not yet tried on a device):
 
 ```sh
 ssh phone-runner "proot-distro login ubuntu -- sh -c 'cd \"\$HOME/builds/app\" && tar -cf - RUN_ID'" | tar -xf -
