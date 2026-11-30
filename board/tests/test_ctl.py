@@ -19,6 +19,19 @@ echo $! >> "$MINIRUNNER_RUN/children"
 wait
 """
 
+# A nohup stand-in that stretches the moment inside execve when /proc/<pid>/cmdline reads empty: it shows its
+# command line for 0.15 s, blanks its own argument area (arg_start/arg_end, fields 48 and 49 of
+# /proc/self/stat) for 0.6 s, then execs the program, as nohup does.
+SLOW_EXEC_NOHUP = """#!/usr/bin/env python3
+import ctypes, os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+time.sleep(0.15)
+f = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+ctypes.memset(int(f[45]), 0, int(f[46]) - int(f[45]))
+time.sleep(0.6)
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
 
 def alive(pid):
     try:
@@ -198,6 +211,19 @@ class BoardCtl(CtlBase):
         dead.wait()
         self.make_lock(f"{dead.pid} 1")
         self.test_concurrent_starts_run_one_copy()
+
+    def test_start_during_an_exec_runs_one_copy(self):
+        # the second start comes while the first copy's command line reads empty: still running, not stale
+        nohup = self.tmp / "bin" / "nohup"
+        nohup.write_text(SLOW_EXEC_NOHUP)
+        nohup.chmod(0o755)
+        self.assertEqual(self.ctl("start").returncode, 0)
+        time.sleep(0.3)
+        out = self.ctl("start")
+        self.assertNotIn("started", out.stdout)
+        self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies))
+        time.sleep(0.3)
+        self.assertEqual(len(self.children()), self.copies)
 
     def test_start_twice_runs_one_copy(self):
         self.assertEqual(self.ctl("start").returncode, 0)
