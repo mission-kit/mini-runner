@@ -47,6 +47,21 @@ def procs_with(marker, tag):
     return out
 
 
+def copies_running(marker, tag):
+    """the copies among procs_with(): a match whose parent is itself a match is that copy's own fork that has
+    not exec'd yet (it still shows the parent's command line), not a second copy."""
+    pids = procs_with(marker, tag)
+    out = []
+    for pid in pids:
+        try:
+            ppid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except OSError:
+            continue
+        if ppid not in pids:
+            out.append(pid)
+    return out
+
+
 @unittest.skipUnless(Path("/proc/self/cmdline").exists() and shutil.which("setsid"), "needs Linux /proc and setsid")
 class CtlBase(unittest.TestCase):
     script = None
@@ -189,7 +204,7 @@ class BoardCtl(CtlBase):
         out = self.ctl("start")
         self.assertIn("already running", out.stdout)
         self.assertTrue(self.wait_for(lambda: len(self.children()) == self.copies))
-        self.assertEqual(len(procs_with(self.marker, str(self.tmp))), self.copies)
+        self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
 
     def test_concurrent_starts_run_one_copy(self):
         ps = [subprocess.Popen(["sh", str(REPO / self.script), "start"], env=self.env,
@@ -198,8 +213,8 @@ class BoardCtl(CtlBase):
             p.wait(60)
         self.assertTrue(self.wait_for(lambda: len(self.children()) >= self.copies))
         time.sleep(0.3)
-        self.assertEqual(len(procs_with(self.marker, str(self.tmp))), self.copies)
         self.assertEqual(len(self.children()), self.copies)
+        self.assertEqual(len(copies_running(self.marker, str(self.tmp))), self.copies)
 
     def test_stop_kills_the_process_group(self):
         self.ctl("start")
@@ -208,7 +223,7 @@ class BoardCtl(CtlBase):
         self.assertTrue(all(alive(k) for k in kids))
         self.assertEqual(self.ctl("stop").returncode, 0)
         self.assertTrue(self.wait_for(lambda: not any(alive(k) for k in kids)), "a child survived stop")
-        self.assertEqual(procs_with(self.marker, str(self.tmp)), [])
+        self.assertEqual(copies_running(self.marker, str(self.tmp)), [])
         self.assertFalse(list(self.run_dir.glob("*.lock")), "lock left behind")
 
     def test_stale_pidfile_does_not_block_start(self):
