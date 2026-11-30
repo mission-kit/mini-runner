@@ -6,7 +6,9 @@ Runs in Termux on the phone, listens on 127.0.0.1 only and merges into one JSON:
 - recent runs from the configured GitHub repositories;
 - local gitlab-runner status (Prometheus metrics, optional);
 - device health (battery and temperature via termux-api, CPU and memory via /proc), with a 24 h
-  history of all four.
+  history of all four;
+- a 24 h history of the CI jobs this device ran: exact from the local GitHub runner logs, approximate
+  (poll interval) from the gitlab-runner metrics.
 
 Config (outside git, chmod 600): ~/.config/mini-runner/config.json, see config.example.json and
 docs/config.md. Without a config file it serves sample data, flagged as such on the board.
@@ -28,7 +30,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import logic
-from store import Store
+from store import STALE, Store
 
 HERE = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("MINIRUNNER_CONFIG", Path.home() / ".config/mini-runner/config.json"))
@@ -44,7 +46,7 @@ ALARM_BRANCHES = ("main", "staging")
 ALARM_MAX_AGE = 36 * 3600  # covers a broken daily schedule without reviving months-old failures
 
 state = {"ok": False, "demo": False, "updated": 0, "errors": [], "pipelines": [], "runner": {}, "device": {},
-         "fleet": [], "queue": {"count": 0, "oldest_secs": None}, "device_history": [],
+         "fleet": [], "queue": {"count": 0, "oldest_secs": None}, "device_history": [], "device_runs": [],
          "alarm": {"active": False, "items": []}}
 lock = threading.Lock()
 log = logging.getLogger("board")
@@ -544,26 +546,43 @@ GH_RESULT = {"Succeeded": "ok", "Failed": "failed", "Canceled": "canceled", "Ski
 _LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)Z: (?:Running job: (.+)|Job (.+) completed with result: (\w+))$")
 
 
-def poll_local_gh(logs, runner_name):
-    """Last job of each local GitHub runner, read from its log (no token needed)."""
-    out = []
+GH_RUN_RESULT = {"Succeeded": "success", "Failed": "failed", "Canceled": "canceled"}  # else "unknown"
+
+
+def read_local_gh(logs):
+    """Every job in the tail of each local GitHub runner log: {repo: [job, ...]}, oldest first. A log
+    that can't be read is left out (no observation). Times are ISO strings from the log: UTC, to the
+    second."""
+    out = {}
     for repo, path in logs.items():
         try:
             lines = Path(os.path.expanduser(path)).read_text(errors="replace").splitlines()[-200:]
         except OSError:
             continue
-        job = None
+        jobs, job = [], None
         for line in lines:
             m = _LOG_LINE.match(line.strip())
             if not m:
                 continue
             ts = m.group(1).replace(" ", "T")
             if m.group(2):
-                job = {"name": m.group(2), "state": "running", "start": ts, "end": None}
+                job = {"name": m.group(2), "state": "running", "start": ts, "end": None, "result": None}
+                jobs.append(job)
             elif job and m.group(3) == job["name"]:
-                job.update(state=GH_RESULT.get(m.group(4), m.group(4).lower()), end=ts)
-        if not job:
+                job.update(state=GH_RESULT.get(m.group(4), m.group(4).lower()), end=ts,
+                           result=GH_RUN_RESULT.get(m.group(4), "unknown"))
+        out[repo] = jobs
+    return out
+
+
+def poll_local_gh(logs, runner_name, jobs=None):
+    """Last job of each local GitHub runner, read from its log (no token needed). jobs: what
+    read_local_gh already returned for these logs."""
+    out = []
+    for repo, js in (read_local_gh(logs) if jobs is None else jobs).items():
+        if not js:
             continue
+        job = js[-1]
         out.append({
             "forge": "github", "project": repo, "ref": "this device", "state": job["state"],
             "id": job["start"], "updated": job["end"] or job["start"],
@@ -649,14 +668,30 @@ def build_state(raw, store, now, vibrate):
     if device and store.add_device_sample(now, device.get("temp"), device.get("battery"),
                                           cpu=cpu_avg, mem=device.get("mem_used_pct")):
         CPU.close_window()
+    if not raw.get("demo"):  # sample mode never writes runs into the real state file
+        track_runs(raw, store, now)
     return {
         "ok": True, "demo": bool(raw.get("demo")), "updated": int(now), "errors": list(raw.get("errors", [])),
         "pipelines": pipelines, "runner": raw.get("runner", {}), "device": device,
         "fleet": logic.merge_fleet(raw.get("reported_runners", []), pipelines),
         "queue": logic.queue_summary(pipelines, now),
         "device_history": list(store.device),
+        "device_runs": store.device_runs(),
         "alarm": {"active": bool(red), "items": red},
     }
+
+
+def track_runs(raw, store, now):
+    """Feeds this poll's view of the jobs on this device into the run history. A source missing from
+    raw (not configured, or collect failed) is no observation: its open runs are left to settle."""
+    store.settle(now, max(STALE, 3 * POLL))
+    for repo, jobs in (raw.get("local_gh") or {}).items():
+        store.record_jobs("github", repo, [
+            {"job": j["name"], "start": logic.parse_ts(j["start"]), "end": logic.parse_ts(j["end"]),
+             "result": j["result"]} for j in jobs], now)
+    runner = raw.get("runner") or {}
+    if runner.get("configured"):
+        store.observe_busy("gitlab", now, runner.get("running") if runner.get("up") else None)
 
 
 def gitlab_entry_problem(inst):
@@ -721,6 +756,8 @@ def collect(cfg):
             continue
         raw["pipelines"] += got["pipelines"]; raw["reported_runners"] += got["runners"]; errors += got["errors"]
     runner_name = cfg.get("runner_name") or DEFAULT_RUNNER_NAME
+    local_gh = read_local_gh(cfg.get("gh_runner_logs") or {})  # this device's run history, with or without a token
+    raw["local_gh"] = local_gh
     if cfg.get("github"):
         try:
             got = poll_github(cfg["github"])
@@ -728,7 +765,7 @@ def collect(cfg):
         except Exception as e:
             errors.append(f"github: {e}"[:160])
     else:  # no GitHub token: at least show what this device's runners did
-        raw["pipelines"] += poll_local_gh(cfg.get("gh_runner_logs") or {}, runner_name)
+        raw["pipelines"] += poll_local_gh(cfg.get("gh_runner_logs") or {}, runner_name, local_gh)
     metrics = cfg.get("runner_metrics")
     raw["runner"] = {**poll_runner(metrics), "configured": True} if metrics else {"configured": False}
     raw["runner"]["name"] = runner_name

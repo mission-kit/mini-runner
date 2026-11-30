@@ -27,9 +27,9 @@ ignored.
 | `github` | object | absent | no | When present, GitHub repos are polled through the API. When absent, the board falls back to `gh_runner_logs`. |
 | `github.token` | string (secret) | none | no | Fine-grained token, read-only. Without it only public repos work, at 60 requests per hour. Rate limit: each repo in `github.repos` costs about 3 to 5 requests per poll (3 when idle), so 360 to 600 an hour at the default 30 s `MINIRUNNER_POLL`. Without a token (60 an hour) one repo runs out within about 10 minutes; with one (5,000 an hour, shared by everything that uses the same account) budget for about 8 repos, 13 at most, or raise `MINIRUNNER_POLL`. |
 | `github.repos` | array of `"owner/repo"` | `[]` | yes, when `github` is set | Repos to poll. A broken repo is one error line. |
-| `gh_runner_logs` | object `{"owner/repo": "path"}` | `{}` | no | Only used when `github` is absent: reads the last job of each local actions-runner from its log, no token needed. `~` is expanded. Example: `{"acme/web-app": "~/mini-runner/run/gh-web-app.log"}`. |
+| `gh_runner_logs` | object `{"owner/repo": "path"}` | `{}` | no | The log of each local actions-runner, no token needed. `~` is expanded. Always read for the 24 h history of jobs this device ran (exact start and end). When `github` is absent, the last job of each also shows as a card. Example: `{"acme/web-app": "~/mini-runner/run/gh-web-app.log"}`. |
 | `runner_name` | string | `"phone-runner"` | no | Name of this device's runner: shown next to the local runner metrics and used as the runner of jobs read from `gh_runner_logs`. |
-| `runner_metrics` | string (URL) | absent (off) | no | The gitlab-runner Prometheus endpoint, e.g. `http://127.0.0.1:9252/metrics`. When set, the Runners column shows a line for this device: jobs running, idle, or "runner metrics unreachable". Needs `listen_address = "127.0.0.1:9252"` in the runner's `config.toml`. When absent, nothing is polled and nothing is shown. |
+| `runner_metrics` | string (URL) | absent (off) | no | The gitlab-runner Prometheus endpoint, e.g. `http://127.0.0.1:9252/metrics`. When set, the Runners column shows a line for this device: jobs running, idle, or "runner metrics unreachable". Needs `listen_address = "127.0.0.1:9252"` in the runner's `config.toml`. Also feeds the 24 h history of jobs this device ran, as busy spans accurate to the poll interval (`MINIRUNNER_POLL`). When absent, nothing is polled and nothing is shown. |
 
 ## Token permissions
 
@@ -54,7 +54,7 @@ dead GitLab runner never turns red (watch the stalled-queue alert instead).
 | `MINIRUNNER_CONFIG` | `~/.config/mini-runner/config.json` | Path of the config file. |
 | `MINIRUNNER_PORT` | `8378` | Port of the board on `127.0.0.1`. The bind address is fixed to loopback on purpose. |
 | `MINIRUNNER_POLL` | `30` | Seconds between forge polls. The page itself refreshes every 10 s. |
-| `MINIRUNNER_STATE` | `~/.local/state/mini-runner/board-state.json` | Failures already alarmed, plus 24 h of battery and temperature samples. |
+| `MINIRUNNER_STATE` | `~/.local/state/mini-runner/board-state.json` | Failures already alarmed, 24 h of device samples (battery, temperature, CPU, memory) and 24 h of the jobs this device ran. |
 | `MINIRUNNER_LOG` | `~/.local/state/mini-runner/board.log` (`board-ctl.sh` sets `$MINIRUNNER_RUN/board.log`) | The server's log: source errors when they change, tracebacks. Rotates at 256 KB, one backup. |
 | `MINIRUNNER_LOGO` | `assets/logo.svg` in this repo | The image at the top left of the board (see the README, Trademark). |
 | `MINIRUNNER_HOME` | `~/mini-runner` | Where the scripts expect this repo and `mini-runner.env` (control scripts and boot script). |
@@ -74,5 +74,6 @@ The control scripts also read `PROOT_DISTRO`, `GITLAB_RUNNER_BIN`, `GITLAB_RUNNE
 | Footer error lines | 5, then "+N more errors" | `server.py` `MAX_ERRORS` |
 | History dots, median floor, "slow" factor | 20, 5 runs, 2x the median | `logic.py` |
 | Device sample interval, history window | 5 min, 24 h | `store.py` |
+| Jobs kept in this device's run history | 24 h, at most 200; an open job not confirmed for 5 min (or 3 polls, if longer) ends at its last confirmation | `store.py` `WINDOW`, `RUNS_CAP`, `STALE` |
 | Stalled-queue alert | jobs ready for over 3 min while every online runner is idle | `index.html` |
 | Temperature warning, alert | 40°, 45° | `index.html` |
