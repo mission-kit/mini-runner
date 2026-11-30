@@ -107,14 +107,27 @@ def secs(a, b=None):
     return max(0, int((t1 or time.time()) - t0))
 
 
-def try_json(url, headers, default):
-    """Optional source: 401/403/404 become `default` with no error on screen."""
+def try_json(url, headers, default, quiet=(401, 403, 404)):
+    """Optional source: the `quiet` HTTP codes become `default` with no error on screen."""
     try:
         return get_json(url, headers)
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403, 404):
+        if e.code in quiet:
             return default
         raise
+
+
+# GitLab answers 401 only for a token it rejects (expired, revoked or wrong), so a 401 is never quiet on the
+# project calls: it is one error line per instance (#1). 403/404 stay quiet once the project itself answers.
+GL_QUIET = (403, 404)
+GL_TOKEN_REJECTED = "token rejected (HTTP 401): expired, revoked or wrong"
+TOKEN_WARN_DAYS = 14
+TOKEN_CHECK_EVERY = 24 * 3600
+_token_expiry = {}  # sha256(base + token) -> (checked_at, expires_at or None)
+
+
+class TokenRejected(Exception):
+    pass
 
 
 GL_STATE = {"success": "ok", "failed": "failed", "running": "running", "pending": "queued",
@@ -173,21 +186,38 @@ def poll_gitlab(inst):
     forge = inst.get("name", "gitlab")
     out = {"pipelines": [], "runners": [], "errors": []}
     projects = inst.get("projects")
-    if not projects:
-        projects = list_gitlab_projects(base, h, inst)
+    discovered = not projects
+    if discovered:
+        try:
+            projects = list_gitlab_projects(base, h, inst)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise TokenRejected(GL_TOKEN_REJECTED) from e
+            raise
 
     def one(path):  # the try lives in the worker: pool.map re-raises on iteration otherwise
         try:
-            return poll_gitlab_project(base, h, forge, path), None
+            return poll_gitlab_project(base, h, forge, path, discovered=discovered), None
+        except TokenRejected:
+            return None, TokenRejected
         except Exception as e:
             return None, f"{forge}: {path}: {e}"[:160]
 
+    rejected = False
     with ThreadPoolExecutor(max_workers=6) as pool:
         for got, err in pool.map(one, projects):
-            if err:
+            if err is TokenRejected:
+                rejected = True
+            elif err:
                 out["errors"].append(err)
             else:
                 out["pipelines"] += got["pipelines"]
+    if rejected:  # the token is per instance: one line, not one per project
+        out["errors"].insert(0, f"{forge}: {GL_TOKEN_REJECTED}")
+    else:
+        warn = gitlab_token_warning(base, h, inst["token"], forge)
+        if warn:  # after the real errors: an early warning must not take their footer slots
+            out["errors"].append(warn)
     runners, out["runners_source"] = gitlab_runners(base, h)
     for r in runners:
         out["runners"].append({"name": r.get("description") or f"runner-{r.get('id')}", "forge": forge,
@@ -204,18 +234,79 @@ def list_gitlab_projects(base, h, inst):
     out = []
     for page in range(1, 51):
         ps = get_json(f"{base}/projects?archived=false&order_by=last_activity_at&per_page=100&page={page}&simple=true", h)
-        # simple=true has no jobs_enabled; a project without CI answers 403/404 and try_json skips it
+        # simple=true has no jobs_enabled; a project without CI answers 403/404 and poll_gitlab_project skips it
         out += [p["path_with_namespace"] for p in ps]
         if len(ps) < 100:
             break
     return out
 
 
-def poll_gitlab_project(base, h, forge, path, now=None, branches=ALARM_BRANCHES):
+def gl_json(url, h, default):
+    """A GitLab call after the project answered: 403/404 quiet, 401 raises TokenRejected."""
+    try:
+        return try_json(url, h, default, quiet=GL_QUIET)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise TokenRejected(GL_TOKEN_REJECTED) from e
+        raise
+
+
+def gitlab_project_pipelines(base, h, enc, discovered):
+    """Recent pipelines, or [] when the project has CI off or the token can't read its pipelines (403/404).
+    A configured project gets that benefit only if `GET /projects/:id` answers; a renamed, moved or deleted
+    project is an error line. A discovered project was just listed by the same token, so no lookup."""
+    try:
+        return get_json(f"{base}/projects/{enc}/pipelines?per_page={logic.DOTS}", h)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise TokenRejected(GL_TOKEN_REJECTED) from e
+        if e.code not in GL_QUIET:
+            raise
+        if discovered:
+            return []
+    try:
+        get_json(f"{base}/projects/{enc}", h)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise TokenRejected(GL_TOKEN_REJECTED) from e
+        if e.code in GL_QUIET:
+            raise RuntimeError(f"project not found or not visible to the token (HTTP {e.code}): "
+                               "renamed, moved or deleted?") from e
+        raise
+    return []
+
+
+def gitlab_token_warning(base, h, token, forge, now=None):
+    """'token expires in N days' once the token is within TOKEN_WARN_DAYS of its expiry, else None.
+    Reads `GET /personal_access_tokens/self` (any scope may read itself) once a day; a non-personal token
+    (400) or any other failure is quiet: this is an early warning, the 401 line is the alarm."""
+    now = time.time() if now is None else now
+    key = hashlib.sha256(f"{base}\0{token}".encode()).hexdigest()
+    checked, expires = _token_expiry.get(key, (None, None))
+    if checked is None or now - checked >= TOKEN_CHECK_EVERY:
+        try:
+            expires = logic.parse_ts((get_json(f"{base}/personal_access_tokens/self", h) or {}).get("expires_at"))
+        except Exception:
+            expires = None
+        _token_expiry[key] = (now, expires)
+    if expires is None:
+        return None
+    days = int((expires - now) // 86400)
+    if days > TOKEN_WARN_DAYS:
+        return None
+    when = time.strftime("%Y-%m-%d", time.gmtime(expires))
+    if days < 0:
+        return f"{forge}: token expired on {when}"
+    if days == 0:
+        return f"{forge}: token expires today ({when})"
+    return f"{forge}: token expires in {days} day{'' if days == 1 else 's'} ({when})"
+
+
+def poll_gitlab_project(base, h, forge, path, now=None, branches=ALARM_BRANCHES, discovered=False):
     """Newest pipeline of any branch plus the newest of each protected branch (a feature push
     must not hide a red staging). Extra queries by ref only while the project is active."""
     enc = urllib.parse.quote(path, safe="")
-    pls = try_json(f"{base}/projects/{enc}/pipelines?per_page={logic.DOTS}", h, [])  # CI disabled = 403/404
+    pls = gitlab_project_pipelines(base, h, enc, discovered)
     if not pls:
         return {"pipelines": []}
     now = time.time() if now is None else now
@@ -223,7 +314,7 @@ def poll_gitlab_project(base, h, forge, path, now=None, branches=ALARM_BRANCHES)
     extra = []
     if newest is None or now - newest <= ALARM_MAX_AGE:
         for b in logic.missing_branches(pls, branches):
-            extra += try_json(f"{base}/projects/{enc}/pipelines?ref={urllib.parse.quote(b, safe='')}&per_page={logic.DOTS}", h, [])
+            extra += gl_json(f"{base}/projects/{enc}/pipelines?ref={urllib.parse.quote(b, safe='')}&per_page={logic.DOTS}", h, [])
     every = pls + extra
     out = []
     for i, pl in enumerate(logic.pick_heads(every, branches)):
@@ -235,7 +326,7 @@ def poll_gitlab_project(base, h, forge, path, now=None, branches=ALARM_BRANCHES)
 
 def gitlab_pipeline(base, h, forge, path, enc, pl, pls, fetch_jobs=True, now=None):
     now = time.time() if now is None else now
-    jobs = try_json(f"{base}/projects/{enc}/pipelines/{pl['id']}/jobs?per_page=50&include_retried=false", h, []) if fetch_jobs else []
+    jobs = gl_json(f"{base}/projects/{enc}/pipelines/{pl['id']}/jobs?per_page=50&include_retried=false", h, []) if fetch_jobs else []
     stages = {}
     for j in sorted(jobs, key=lambda j: j["id"]):
         stages.setdefault(j["stage"], []).append({

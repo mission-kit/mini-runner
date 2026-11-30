@@ -196,6 +196,100 @@ class PerProjectErrors(PatchNet):
         self.assertIn("more errors", raw["errors"][-1])
 
 
+def http(code):
+    return urllib.error.HTTPError("u", code, "x", {}, None)
+
+
+class GitlabTokenAndRename(PatchNet):
+    """(#1) an expired token or a renamed project is an error line, never a project that quietly disappears."""
+
+    def setUp(self):
+        server._token_expiry.clear()
+        self.addCleanup(server._token_expiry.clear)
+
+    def poll(self, projects=None):
+        inst = {"url": "https://gl", "token": "T", "name": "gl"}
+        if projects:
+            inst["projects"] = projects
+        return server.poll_gitlab(inst)
+
+    def test_401_on_pipelines_is_one_line_for_the_instance(self):
+        self.use([("/pipelines", http(401)), ("/runners", http(401)), ("/personal_access_tokens", http(401))])
+        got = self.poll(["o/a", "o/b"])
+        self.assertEqual(got["pipelines"], [])
+        self.assertEqual(got["errors"], ["gl: " + server.GL_TOKEN_REJECTED])
+
+    def test_401_reaches_the_footer_from_collect(self):
+        self.use([("/pipelines", http(401)), ("/runners", http(401)), ("/personal_access_tokens", http(401))])
+        raw = server.collect({"gitlab": [{"url": "https://gl", "token": "T", "name": "gl", "projects": ["o/a"]}],
+                              "gh_runner_logs": {}})
+        self.assertEqual(raw["errors"], ["gl: " + server.GL_TOKEN_REJECTED])
+        self.assertEqual(raw["error_log"], raw["errors"])  # what board.log gets
+
+    def test_401_on_a_later_call_is_still_an_error(self):
+        self.use([("/pipelines?per_page", [gl_pl(1, "main", "success")]), ("/jobs", http(401)), ("/runners/all", [])])
+        got = self.poll(["o/a"])
+        self.assertEqual(got["errors"], ["gl: " + server.GL_TOKEN_REJECTED])
+
+    def test_401_while_discovering_projects(self):
+        self.use([("/projects?", http(401))])
+        raw = server.collect({"gitlab": [{"url": "https://gl", "token": "T", "name": "gl"}], "gh_runner_logs": {}})
+        self.assertEqual(raw["errors"], ["gl: " + server.GL_TOKEN_REJECTED])
+
+    def test_renamed_project_is_an_error_line_naming_it(self):
+        net = self.use([("o%2Fgone/pipelines", http(404)), ("/projects/o%2Fgone", http(404)),
+                        ("o%2Fgood/pipelines?per_page", [gl_pl(1, "main", "success")]), ("/jobs", []),
+                        ("/runners/all", [])])
+        got = self.poll(["o/gone", "o/good"])
+        self.assertEqual([p["project"] for p in got["pipelines"]], ["o/good"])
+        self.assertEqual(len(got["errors"]), 1)
+        self.assertIn("gl: o/gone: project not found", got["errors"][0])
+        self.assertTrue(any(u.endswith("/projects/o%2Fgone") for u in net.calls))
+
+    def test_ci_off_stays_silent_once_the_project_answers(self):
+        for code in (403, 404):
+            with self.subTest(code=code):
+                net = self.use([("o%2Fp/pipelines", http(code)), ("/projects/o%2Fp", {"id": 1}),
+                                ("/runners/all", [])])
+                got = self.poll(["o/p"])
+                self.assertEqual(got, {"pipelines": [], "runners": [], "errors": [], "runners_source": "all"})
+                self.assertTrue(any(u.endswith("/projects/o%2Fp") for u in net.calls))
+
+    def test_discovered_project_with_ci_off_skips_the_lookup(self):
+        net = self.use([("/projects?", [{"path_with_namespace": "o/p"}]), ("o%2Fp/pipelines", http(404)),
+                        ("/runners/all", [])])
+        got = self.poll()
+        self.assertEqual(got["errors"], [])
+        self.assertFalse(any(u.endswith("/projects/o%2Fp") for u in net.calls))
+
+    def test_token_expiry_warning(self):
+        now = logic.parse_ts(NOW_ISO)
+        net = self.use([("/personal_access_tokens/self", {"expires_at": "2026-12-05"})])
+        self.assertEqual(server.gitlab_token_warning("https://gl/api/v4", {}, "T", "gl", now=now),
+                         "gl: token expires in 8 days (2026-12-05)")
+        server.gitlab_token_warning("https://gl/api/v4", {}, "T", "gl", now=now + 3600)
+        self.assertEqual(len(net.calls), 1)  # once a day
+        self.assertEqual(server.gitlab_token_warning("https://gl/api/v4", {}, "T", "gl", now=now + 86400),
+                         "gl: token expires in 7 days (2026-12-05)")
+        self.assertEqual(len(net.calls), 2)
+        self.assertEqual(server.gitlab_token_warning("https://gl/api/v4", {}, "T", "gl", now=now + 8 * 86400),
+                         "gl: token expires today (2026-12-05)")
+
+    def test_token_expiry_quiet_when_far_unknown_or_unreadable(self):
+        now = logic.parse_ts(NOW_ISO)
+        for value in ({"expires_at": "2027-06-01"}, {"expires_at": None}, http(400), http(404)):
+            with self.subTest(value=value):
+                server._token_expiry.clear()
+                self.use([("/personal_access_tokens/self", value)])
+                self.assertIsNone(server.gitlab_token_warning("https://gl/api/v4", {}, "T", "gl", now=now))
+
+    def test_token_expiry_reaches_the_errors(self):
+        self.use([("o%2Fp/pipelines?per_page", [gl_pl(1, "main", "success")]), ("/jobs", []),
+                  ("/runners/all", []), ("/personal_access_tokens/self", {"expires_at": "2000-01-01"})])
+        got = self.poll(["o/p"])
+        self.assertEqual(got["errors"], ["gl: token expired on 2000-01-01"])
+
+
 class NoDeploys(unittest.TestCase):
     """(c) the UI no longer shows deploys, so nothing fetches them."""
 
