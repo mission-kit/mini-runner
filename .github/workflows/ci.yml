@@ -26,6 +26,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: board
         run: |
+          mkdir --version | head -n 1
           fails=0
           for i in $(seq 20); do
             python -m unittest -k concurrent tests.test_ctl || fails=$((fails + 1))
