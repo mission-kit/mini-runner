@@ -17,6 +17,14 @@ BAD = {
     "secret-gh": "token = " + "ghp" + "_" + "a1B2" * 9,
     "secret-gh-fine": "token = " + "github" + "_pat_" + "x" * 40,
     "secret-gl": "token = " + "glpat" + "-" + "Ab3" * 8,
+    **{f"secret-{p}": "token = " + p + "-" + "x" * 20 for p in [
+        "glrt", "glrtr", "glptt", "gldt", "glcbt", "glft", "gloas",
+        "glimt", "glagent", "glsoat", "glffct", "glwt",
+    ]},
+    "secret-glcbt-routable": "token = " + "glcbt" + "-" + "64_" + "Ab3" * 7,
+    "secret-gl-registration": "token = " + "GR" + "1348941" + "Ab3" * 7,
+    "secret-tailscale": "authkey = " + "tskey" + "-auth-" + "k1234CNTRL-" + "Ab3" * 8,
+    "secret-tailscale-short": "authkey = " + "tskey" + "-" + "abcdef" + "1432341818",
     "secret-slack": "hook " + "xox" + "b-" + "1234567890-abc",
     "secret-aws": "key " + "AK" + "IA" + "ABCDEFGHIJKLMNOP",
     "secret-key": "-----" + "BEGIN OPENSSH " + "PRIVATE KEY-----",
@@ -72,6 +80,16 @@ class HygieneScan(unittest.TestCase):
         (self.tmp / ".git" / "x").write_text(BAD["email"])
         self.assertEqual(self.scan().returncode, 0)
 
+    def test_worktree_git_file_is_skipped(self):
+        # A linked worktree has a .git FILE pointing at the main repository, often under a home path.
+        (self.tmp / ".git").write_text("gitdir: " + "/" + "home" + "/" + "someone/src/repo/.git/worktrees/x\n")
+        out = self.scan()
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        deny = self.tmp.parent / f"{self.tmp.name}-deny.txt"
+        self.addCleanup(lambda: deny.unlink(missing_ok=True))
+        deny.write_text("someone\n")
+        self.assertEqual(self.scan({"HYGIENE_DENYLIST": str(deny)}).returncode, 0)
+
     def test_denylist_from_env(self):
         (self.tmp / "notes.md").write_text("we deploy to Acme-Internal-Host tonight\n")
         deny = self.tmp.parent / f"{self.tmp.name}-deny.txt"
@@ -87,6 +105,69 @@ class HygieneScan(unittest.TestCase):
     def test_unreadable_denylist_is_an_error(self):
         out = self.scan({"HYGIENE_DENYLIST": str(self.tmp / "missing.txt")})
         self.assertEqual(out.returncode, 2)
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "bash or git not installed")
+class HygieneScanHistory(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mr-scan-hist-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t" + AT + "example" + DOT + "com",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t" + AT + "example" + DOT + "com"}
+        self.git("init", "-q")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.tmp), *args], check=True, capture_output=True,
+                              text=True, env=self.env).stdout.strip()
+
+    def commit(self, msg):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def scan(self, *flags):
+        return subprocess.run(["bash", str(SCAN), *flags, str(self.tmp)], capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+    def test_secret_added_then_deleted_is_caught_without_printing_it(self):
+        secret = "glrt" + "-" + "Zq9" * 9
+        (self.tmp / "README.md").write_text("hello\n")
+        self.commit("init")
+        (self.tmp / "runner.env").write_text("RUNNER_TOKEN=" + secret + "\n")
+        leak = self.commit("add runner env")
+        (self.tmp / "runner.env").unlink()
+        self.commit("remove runner env")
+        self.assertEqual(self.scan().returncode, 0)  # the tree is clean again
+        out = self.scan("--history")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertEqual(out.stdout.splitlines(), [f"{leak} [secret] 1"])
+        self.assertNotIn(secret, out.stdout + out.stderr)
+        self.assertNotIn("Zq9", out.stdout + out.stderr)
+
+    def test_secret_on_another_branch_is_caught(self):
+        self.commit("init")
+        self.git("checkout", "-q", "-b", "side")
+        (self.tmp / "k.txt").write_text("key " + "tskey" + "-auth-" + "k1234CNTRL-" + "Ab3" * 8 + "\n")
+        leak = self.commit("side")
+        self.git("checkout", "-q", "-")
+        out = self.scan("--history")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn(f"{leak} [secret] 1", out.stdout)
+
+    def test_clean_history_passes(self):
+        (self.tmp / "a.txt").write_text("nothing to see\n")
+        self.commit("init")
+        out = self.scan("--history")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("history clean", out.stdout)
+
+    def test_not_a_repository_is_an_error(self):
+        plain = Path(tempfile.mkdtemp(prefix="mr-scan-plain-"))
+        self.addCleanup(shutil.rmtree, plain, True)
+        out = subprocess.run(["bash", str(SCAN), "--history", str(plain)], capture_output=True, text=True,
+                             env={**self.env, "GIT_CEILING_DIRECTORIES": str(plain.parent)}, timeout=60)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

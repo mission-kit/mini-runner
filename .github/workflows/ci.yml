@@ -26,8 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - name: Hygiene scan (secrets, e-mails, IPs, personal paths)
         run: bash scripts/hygiene-scan.sh
+      - name: Hygiene scan of the history (secrets in every fetched commit)
+        run: bash scripts/hygiene-scan.sh --history
       - name: Shell scripts parse
         run: |
           for f in board/board-ctl.sh scripts/*.sh scripts/termux-boot/00-mini-runner; do

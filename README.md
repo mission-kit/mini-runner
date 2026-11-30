@@ -331,8 +331,9 @@ runner work dirs. Items marked **to be confirmed** above have not been verified 
 
 Before you push, run `bash scripts/hygiene-scan.sh`. To also check for your own host, account and project
 names without committing them, list them in a file outside the repo and run
-`HYGIENE_DENYLIST=/path/to/denylist.txt bash scripts/hygiene-scan.sh`. See `SECURITY.md` for how to report a
-problem.
+`HYGIENE_DENYLIST=/path/to/denylist.txt bash scripts/hygiene-scan.sh`. `bash scripts/hygiene-scan.sh --history`
+runs the secret rule over every commit of every ref, so a token added and then deleted still fails; it prints
+only the commit and a count, never the match. CI runs both. See `SECURITY.md` for how to report a problem.
 
 ## License
 
