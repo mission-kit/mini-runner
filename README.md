@@ -15,7 +15,7 @@ screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build
 |---|---|---|---|
 | Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device; the walkthrough below |
 | Linux computer or VPS | Official runners installed as the forge's own service | Yes; battery and temperature stay blank | Guided in [`docs/hosts.md`](docs/hosts.md); no scripts shipped for it |
-| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); not run on a Mac yet |
+| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); one attempt on an Intel Mac stopped at step 1, no job has run on a Mac |
 | Any computer | none | Yes: watch runners and pipelines that live elsewhere | Works today (`python3 board/server.py`) |
 
 Private and public repositories both work. For a public one, turn on the approval gate for fork pull
@@ -70,6 +70,11 @@ on every syscall (see Known limits).
 version renames the state vocabulary, config keys and environment variables to English and fixes four bugs
 (listed under Board). Those changes are covered by unit tests, not yet by a soak on a device.
 
+What the device has run, as of 2026-12-03: a handful of real CI jobs for one repository (a plugin scan passes
+in about 5 minutes; a full build fails on vitest's 5 s per-test timeout, see Known limits) and nothing else.
+The start check (`check-repo.sh` through `GH_RUNNER_REPOS` or `GITLAB_RUNNER_PROJECTS`) has not run on the
+device yet: neither key is set there.
+
 ## What runs
 
 | Component | Where | Details |
@@ -108,8 +113,9 @@ version renames the state vocabulary, config keys and environment variables to E
   for this runner, or route only light jobs (lint, docs, small Python) to it.
 - **No container jobs.** No Docker, no dind, no `services:`, no `image:`. GitLab uses the `shell` executor,
   and GitHub `container:` jobs don't work.
-- **One job at a time.** `concurrent = 1`. Each GitHub runner is its own process; together they share the
-  same CPU, RAM and heat.
+- **One job at a time per runner.** `concurrent = 1` caps the GitLab runner. Each GitHub runner is its own
+  process and takes one job, so a phone with several runners can run several jobs at once; together they
+  share the same CPU, RAM and heat.
 - **arm64 only.** Build steps that download x86-only tools fail.
 - **Android may kill processes.** The phantom process killer (Android 12+), battery optimization and OEM
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no

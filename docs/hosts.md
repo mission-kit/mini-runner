@@ -6,7 +6,7 @@ The same three pieces work on different hardware: the forge's official runner, t
 ## Android phone
 
 Covered by the README walkthrough: Termux + proot-distro, the control scripts in `scripts/` and the boot
-script. Proven on one device. Known limits: one job at a time, no container jobs, short test timeouts fail
+script. Proven on one device. Known limits: one job at a time per runner, no container jobs, short test timeouts fail
 under proot, and Android may kill processes.
 
 ## Linux computer or VPS
@@ -42,7 +42,8 @@ right supervisor there. This is a guided procedure, not a tested installer.
 No scripts are shipped for this host either. Both runners install themselves as a launchd **LaunchAgent**
 of the runner's user, and a LaunchAgent runs only while that user is logged in: it starts at login and is
 stopped at logout. Plan for that before anything else. This is a guided procedure assembled from GitHub's,
-GitLab's and Apple's documentation; it has not been run on a Mac here.
+GitLab's and Apple's documentation. One attempt, on an Intel MacBook Pro, stopped at step 1; steps 2 to 11
+have not been run on a Mac.
 
 Do the admin steps (the user, Xcode, `pmset`, the `gitlab-runner` binary) from an administrator account, and
 the runner steps logged in as the runner's user at the Mac or over Screen Sharing, not over ssh: GitLab
