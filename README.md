@@ -70,8 +70,9 @@ on every syscall (see Known limits).
 version renames the state vocabulary, config keys and environment variables to English and fixes four bugs
 (listed under Board). Those changes are covered by unit tests, not yet by a soak on a device.
 
-What the device has run, as of 2026-12-03: a handful of real CI jobs for one repository (a plugin scan passes
-in about 5 minutes; a full build fails on vitest's 5 s per-test timeout, see Known limits) and nothing else.
+What the device has run, as of 2026-12-03: seven real CI jobs, all for one repository. On 2026-11-26 two light
+jobs passed and three full builds failed (the one inspected stopped on vitest's 5 s per-test timeout, see Known
+limits); on 2026-12-03 two plugin scans passed in about 5 minutes each. Nothing else has run on it.
 The start check (`check-repo.sh` through `GH_RUNNER_REPOS` or `GITLAB_RUNNER_PROJECTS`) has not run on the
 device yet: neither key is set there.
 
