@@ -123,9 +123,10 @@ have not been done.
 - **Android may kill processes.** The phantom process killer (Android 12+), battery optimization and OEM
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
   manual restarts.
-- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are never cleaned automatically.
+- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are not cleaned automatically on a schedule; run `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete) when no job is running.
 - **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
   the phone only after you approve it. See [Public repositories](#public-repositories).
+
 
 ## How it fails (and how to see it)
 
@@ -388,9 +389,10 @@ plan-template.md the setup as a Mission Kit plan for /start-project
 ## Gaps
 
 Not in this repo yet: an installer and uninstaller, a `doctor`, runner `config.toml` and `sshd_config`
-templates, checksum automation, a CI job that proves `--isolated` on each install, and disk cleanup for
-runner work dirs. Items marked **to be confirmed** above have not been verified on a second device.
-
+templates, checksum automation, a CI job that proves `--isolated` on each install, and scheduled
+disk cleanup for runner work dirs (`scripts/clean-workdirs.sh` runs manually; dry run by default,
+`--apply` to delete when no job is running). Items marked **to be confirmed** above have not been
+verified on a second device.
 ## Contributing and security
 
 Before you push, run `bash scripts/hygiene-scan.sh`. To also check for your own host, account and project

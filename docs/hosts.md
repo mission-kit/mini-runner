@@ -33,7 +33,8 @@ right supervisor there. This is a guided procedure, not a tested installer.
 
    Tag `LABEL`, untagged jobs off, and `concurrent = 1` in `/etc/gitlab-runner/config.toml` unless the
    host has room for more.
-5. **Disk.** Runner work directories grow. Add a scheduled cleanup or a job that prunes old builds.
+5. **Disk.** Runner work directories grow. Run `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete) when no job is running, or add a scheduled cleanup / job that prunes old builds.
+
 6. **A VPS is on the internet.** Keep ssh key-only, do not open a port for the runner (it only makes
    outbound connections) and do not open the board's port (below).
 
