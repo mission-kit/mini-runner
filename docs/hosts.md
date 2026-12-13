@@ -42,8 +42,10 @@ right supervisor there. This is a guided procedure, not a tested installer.
 No scripts are shipped for this host either. Both runners install themselves as a launchd **LaunchAgent**
 of the runner's user, and a LaunchAgent runs only while that user is logged in: it starts at login and is
 stopped at logout. Plan for that before anything else. This is a guided procedure assembled from GitHub's,
-GitLab's and Apple's documentation. One attempt, on an Intel MacBook Pro, stopped at step 1; steps 2 to 11
-have not been run on a Mac.
+GitLab's and Apple's documentation. A first attempt on an Intel MacBook Pro (macOS 15.7 through OpenCore
+Legacy Patcher) stopped at step 1 and led to step 0. The same Mac has since run a GitHub runner that passed
+iOS release jobs (first on 2026-12-05), with the notes in steps 3 and 6 below; that setup was not recorded
+step by step against this guide, so steps 1 to 11 are still unproven as written.
 
 Do the admin steps (the user, Xcode, `pmset`, the `gitlab-runner` binary) from an administrator account, and
 the runner steps logged in as the runner's user at the Mac or over Screen Sharing, not over ssh: GitLab
@@ -101,6 +103,11 @@ waits.
 
    Then, as `ci-runner`: `xcode-select -p`, `xcodebuild -version` and `xcodebuild -checkFirstLaunchStatus`
    (exit 0 means nothing is left to install).
+
+   Two notes from the Intel Mac that runs iOS jobs. The job can choose the Xcode itself, without `sudo`, by
+   setting `DEVELOPER_DIR=/Applications/Xcode-VERSION.app/Contents/Developer`; that also lets several Xcode
+   versions sit side by side. And the iOS platform is a separate download: run
+   `xcodebuild -downloadPlatform iOS` once, or the build stops on a missing platform.
 4. **Check the repositories** from a computer with `gh` or `glab` logged in:
    `sh scripts/check-repo.sh OWNER/REPO`. For a public repository, read `docs/public-repos.md` first.
 5. **GitHub Actions.** As `ci-runner`, download the macOS runner for the Mac's architecture from the
@@ -132,6 +139,11 @@ waits.
    ```
 
    Run only the `curl` line for your architecture.
+
+   Jobs that need Linux containers (`image:`, `services:`) cannot use the shell executor on a Mac. The Intel
+   Mac above runs a second GitLab runner for them: GitLab's `gitlab-runner` container with the docker
+   executor, inside a [Colima](https://github.com/abiosoft/colima) VM (2 CPU, 4 GiB, 20 GiB, not privileged,
+   the home folder not mounted). That runner is not covered step by step here.
 
    Then as `ci-runner`, in a Terminal on the Mac:
 

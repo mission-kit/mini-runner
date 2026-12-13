@@ -89,7 +89,9 @@ from the template in the README; you never see it. You set
 
 **OPERATOR** approves the CI change, since it changes CI for everyone on the repository. Propose a diff:
 
-- GitHub private repository: `runs-on: [self-hosted, LABEL]` on the chosen jobs.
+- GitHub private repository: `runs-on: [self-hosted, LABEL]` on the chosen jobs, or, so the operator can
+  move a job back without a commit, `runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}` with
+  the repository variable `CI_RUNNER` set to `["self-hosted","LABEL"]` (`docs/leaving-hosted.md`).
 - GitHub public repository: keep fork pull requests on GitHub-hosted runners (they are free there):
   `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","LABEL"]') }}`
 - GitLab: `tags: [LABEL]` on the chosen jobs.
