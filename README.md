@@ -363,8 +363,8 @@ Mission Kit is the agent harness this recipe was built with; the recipe itself r
 agent walk you through the setup with the HITL stops above:
 
 ```sh
-npx @dadado/agent-kit-cli@6.31.0 install     # in the repo where you keep your infra notes
-npx @dadado/agent-kit-cli@6.31.0 dashboard   # Mission Control guides readiness and onboarding
+npx @dadado/agent-kit-cli@6.31.1 install     # in the repo where you keep your infra notes
+npx @dadado/agent-kit-cli@6.31.1 dashboard   # Mission Control guides readiness and onboarding
 ```
 
 Then run `/start-project` with [`plan-template.md`](plan-template.md) as the payload. The kit version is
