@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/readme-banner.png" alt="Mini Runner: stop paying for GitHub minutes, run CI on Android, Linux and Mac. The status board with pipelines running and passed, three runners online and the phone's battery, CPU and temperature over 24 hours." width="100%">
+</p>
+
 # Mini Runner
 
 **A Mission Kit recipe.** Run your CI on hardware you already own: the Android phone in your drawer, a
