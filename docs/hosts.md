@@ -33,7 +33,19 @@ right supervisor there. This is a guided procedure, not a tested installer.
 
    Tag `LABEL`, untagged jobs off, and `concurrent = 1` in `/etc/gitlab-runner/config.toml` unless the
    host has room for more.
-5. **Disk.** Runner work directories grow. Add a scheduled cleanup or a job that prunes old builds.
+5. **Disk.** Runner work directories grow. `scripts/clean-workdirs.sh` deletes the ones nothing was written
+   to in 7 days (`--days N`), as a dry run unless you pass `--apply`. Its guard only sees runners started
+   by this repo's control scripts, so on this host stop the services first (`sudo ./svc.sh stop`,
+   `sudo gitlab-runner stop`), then run it once per runner, as the user that owns the directories:
+
+   ```sh
+   # in `sudo -iu ci-runner`, with a copy of this repo it can read:
+   GH_RUNNER_ROOT=$HOME GITLAB_RUNNER_WORKDIR=/nonexistent sh mini-runner/scripts/clean-workdirs.sh
+   # in `sudo -iu gitlab-runner`:
+   GH_RUNNER_ROOT=/nonexistent GITLAB_RUNNER_WORKDIR=$HOME sh mini-runner/scripts/clean-workdirs.sh
+   ```
+
+   Add `--apply` once the list looks right, then start the services again.
 6. **A VPS is on the internet.** Keep ssh key-only, do not open a port for the runner (it only makes
    outbound connections) and do not open the board's port (below).
 

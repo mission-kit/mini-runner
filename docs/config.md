@@ -65,6 +65,10 @@ The control scripts also read `PROOT_DISTRO`, `GITLAB_RUNNER_BIN`, `GITLAB_RUNNE
 `GITLAB_RUNNER_WORKDIR`, `GH_RUNNER_ROOT`, `GH_RUNNER_IDS`, `BOOT_NET_WAIT` and `OVERLAY_IP_PREFIX` from
 `$MINIRUNNER_HOME/mini-runner.env`; see `scripts/mini-runner.env.example`.
 
+`scripts/clean-workdirs.sh` reads `GH_RUNNER_ROOT`, `GITLAB_RUNNER_WORKDIR` and `PROOT_DISTRO` the same way,
+plus `CLEAN_WORKDIRS_DAYS` (default `7`, the same as `--days`) and `MINIRUNNER_ROOTFS` (the proot-distro
+rootfs on a phone, found on its own; empty on a Linux or macOS host, where the paths are the host's own).
+
 ## Fixed behaviour
 
 | What | Value | Where |
