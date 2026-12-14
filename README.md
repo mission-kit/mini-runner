@@ -13,9 +13,9 @@ screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build
 
 | Host | Runner | Board | Status |
 |---|---|---|---|
-| Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device; the walkthrough below |
+| Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device: up 14 days, about 130 jobs passed since 2026-12-04; the walkthrough below |
 | Linux computer or VPS | Official runners installed as the forge's own service | Yes; battery and temperature stay blank | Guided in [`docs/hosts.md`](docs/hosts.md); no scripts shipped for it |
-| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); one attempt on an Intel Mac stopped at step 1, no job has run on a Mac |
+| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); a GitHub runner on one Intel Mac has passed iOS release jobs, but the guide has not been replayed end to end on a Mac |
 | Any computer | none | Yes: watch runners and pipelines that live elsewhere | Works today (`python3 board/server.py`) |
 
 Private and public repositories both work. For a public one, turn on the approval gate for fork pull
@@ -40,6 +40,8 @@ you do. The manual walkthrough is under [Quick start](#quick-start).
 
 Hosted CI minutes cost money, and private repos burn through free tiers fast. Lint, unit tests and small
 builds don't need a cloud VM. A recent phone has 8 ARM cores and 6-8 GB of RAM, and it sits idle in a drawer.
+[`docs/leaving-hosted.md`](docs/leaving-hosted.md) shows what you pay today, how to move one job at a time,
+and what has to stay on hosted runners.
 
 Phones are hostile hosts, though. You usually can't root them. Android kills background processes. The
 official runners are built for glibc Linux, not Android. And you can't see what the runner is doing without
@@ -66,17 +68,28 @@ and GitHub `actions-runner` binaries are built for glibc Linux and won't start o
 userland under ptrace, with no root, so both official runners work unchanged. The cost is ptrace overhead
 on every syscall (see Known limits).
 
-**What exactly was proven.** The device runs the private predecessor of the code in this repo. The public
-version renames the state vocabulary, config keys and environment variables to English and fixes four bugs
-(listed under Board). Those changes are covered by unit tests, not yet by a soak on a device.
+**What exactly was proven.** The device runs this public recipe, at commit `a10fa00` (2026-11-30); what
+`main` added after it is docs and CI. Until 2026-11-28 it ran a private predecessor, which this version
+renames to English and fixes in four places (listed under Board).
 
-What the device has run, as of 2026-12-03: eight real CI jobs for two repositories. On 2026-11-26 two light
-jobs passed and three full builds failed (the one inspected stopped on vitest's 5 s per-test timeout, see Known
-limits); on 2026-12-03 two plugin scans passed in about 5 minutes each and this repository's own `hygiene` job
-passed in 20 seconds. Nothing else has run on it. The start check (`check-repo.sh` through `GH_RUNNER_REPOS`
-or `GITLAB_RUNNER_PROJECTS`) first ran on the device on 2026-12-03 and passed for the three repositories its
-GitHub runners serve (two private, one public with fork approval required). The 24 h soak and a reboot test
-have not been done.
+What the device has run, as of 2026-12-13:
+
+- Since 2026-12-04 one private repository sends its plugin-scan job to the phone through a repository
+  variable. Of the 142 runs started up to 2026-12-13, 131 passed, 1 failed and 10 were cancelled; all 12
+  runs sampled across the period ran on the phone.
+- The `hygiene` job of this repository and of one other public repository, since 2026-12-03.
+- Before that, on 2026-11-26, two light jobs passed and three full builds failed (the one inspected stopped
+  on vitest's 5 s per-test timeout, see Known limits).
+
+The start check (`check-repo.sh` through `GH_RUNNER_REPOS` or `GITLAB_RUNNER_PROJECTS`) first ran on the
+device on 2026-12-03 and passed for the three repositories its GitHub runners served then (two private, one
+public with fork approval required).
+
+Uptime, read on the device on 2026-12-13: up 14 days 19 h. The phone was powered off and on again on
+2026-11-29, and Termux:Boot brought sshd, the runners and the board back without help. Since then the GitLab
+runner process has run 14.8 days and the GitHub runners 10 days (restarted on 2026-12-03, when runners were
+added), with no manual restart, while the jobs above ran. Temperature over that period was not recorded
+beyond the board's 24 h window.
 
 ## What runs
 
@@ -202,9 +215,9 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
 12. **Accept (HITL 5: 24 h soak).** Leave it plugged in for 24 h with real jobs routed to it. Suggested
     acceptance (criteria **to be confirmed**): without touching it, the runners stayed online, jobs passed,
     the temperature stayed under 45° and a reboot brought everything back. Until then the phone is not part
-    of your fleet. Measured on the proven device: the three runner processes stayed up 1 d 21 h with no
-    intervention (Android did not kill them); that is a measurement, not a passed acceptance: jobs passing
-    throughout and recovery after a reboot were not checked.
+    of your fleet. Measured on the proven device (see Proven setup): runners up 10 to 14 days without a
+    restart while about 130 jobs passed, and a power cycle brought everything back. Temperature over the
+    whole period was not recorded.
 
 ### Device token for the start check
 
@@ -350,8 +363,8 @@ Mission Kit is the agent harness this recipe was built with; the recipe itself r
 agent walk you through the setup with the HITL stops above:
 
 ```sh
-npx @dadado/agent-kit-cli@6.25.0 install     # in the repo where you keep your infra notes
-npx @dadado/agent-kit-cli@6.25.0 dashboard   # Mission Control guides readiness and onboarding
+npx @dadado/agent-kit-cli@6.31.1 install     # in the repo where you keep your infra notes
+npx @dadado/agent-kit-cli@6.31.1 dashboard   # Mission Control guides readiness and onboarding
 ```
 
 Then run `/start-project` with [`plan-template.md`](plan-template.md) as the payload. The kit version is

@@ -116,8 +116,43 @@ without removing what has already accrued (see
 Moving jobs to your own runner does not shrink that storage: artifacts are stored on GitHub wherever they were
 built. [`storage.md`](storage.md) covers retention, conditional uploads and keeping build outputs on your own host.
 
+## Moving jobs one at a time
+
+Route each job through a repository variable that names the runner's labels, with the hosted runner as the
+fallback:
+
+```yaml
+runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+```
+
+- **One variable per kind of job** (`CI_RUNNER`, and for example `CI_RUNNER_MACOS` for an iOS job or
+  `CI_RUNNER_SCAN` for a slow scan) lets you move one job, watch it, and move the next. Setting the variable
+  moves the job; deleting it moves the job back. No commit is needed either way.
+- **No automatic fallback.** With the variable set and your host off, the job waits in the queue; it does
+  not fall back to the hosted runner. Delete the variable to send it back. Waking a host only when a job is
+  queued is an open idea ([#28](https://github.com/mission-kit/mini-runner/issues/28)).
+- **Check the result per job**, not per workflow: the `runner_name` of each job
+  (`gh api repos/OWNER/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | .name + " " + .runner_name'`) shows
+  where it ran. Hosted jobs show `GitHub Actions N`.
+- **Then the report.** Once every job of a private repository runs on your hosts, its `actions_*` lines
+  drop out of the next month's report. On the author's private repositories that happened in early
+  December 2026; the only Actions line left on the bill was artifact storage ([`storage.md`](storage.md)).
+  A budget on Actions with "stop usage" turned on caps whatever is left.
+
+## What stays on hosted runners
+
+- **Fork pull requests on a public repository.** The line above sends them to `ubuntu-latest`, which is
+  free for public repositories, so moving them would save nothing and would run a stranger's code on your
+  host ([`public-repos.md`](public-repos.md)).
+- **npm trusted publishing.** Publishing to npm with OIDC works only from cloud-hosted runners: "Self-hosted
+  runners are not currently supported but are planned for future releases"
+  ([npm, trusted publishers](https://docs.npmjs.com/trusted-publishers), checked on 2026-12-13). Keep the
+  publish job on a hosted runner; it is free in a public repository.
+- **What your hardware cannot run**: a container job on a phone, a macOS job without a Mac, an x86-only
+  tool on arm64. See [`hosts.md`](hosts.md).
+
 ## What it does not tell you
 
 - Which workflow or job used the minutes. The billing report goes down to repository and SKU, not further.
 - Whether a job can run on your hardware. A job that needs macOS or Windows needs a host running that
-  system; [`hosts.md`](hosts.md) covers the Android and Linux hosts.
+  system; [`hosts.md`](hosts.md) covers the Android, Linux and macOS hosts.
